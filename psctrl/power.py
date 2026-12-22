@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import os
 import shutil
 import subprocess
+import sys
 import time
 
 from .protocol import UnifiedState
@@ -225,6 +227,21 @@ class PowerPolicy:
             self._rate_out_count = 0
 
 
+def _host_env() -> dict[str, str]:
+    """Environment for host programs.
+
+    In the AppImage, PyInstaller points LD_LIBRARY_PATH at the bundled libraries,
+    which can break programs from the host.
+    """
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if original:
+            env["LD_LIBRARY_PATH"] = original
+    return env
+
+
 def disconnect_bluetooth_device(mac: str) -> tuple[bool, str]:
     """Disconnect a Bluetooth controller via BlueZ D-Bus (busctl) or bluetoothctl.
 
@@ -246,6 +263,7 @@ def disconnect_bluetooth_device(mac: str) -> tuple[bool, str]:
                 text=True,
                 timeout=5,
                 check=False,
+                env=_host_env(),
             )
             if res.returncode == 0:
                 return True, f"Disconnected {normalized} via BlueZ D-Bus"
@@ -261,6 +279,7 @@ def disconnect_bluetooth_device(mac: str) -> tuple[bool, str]:
                 text=True,
                 timeout=5,
                 check=False,
+                env=_host_env(),
             )
             if res.returncode == 0:
                 return True, f"Disconnected {normalized} via bluetoothctl"

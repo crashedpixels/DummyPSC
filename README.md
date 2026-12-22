@@ -7,6 +7,22 @@
 
 Includes both a **native PyQt6 desktop GUI (`psctrl-gui`)** ideal for CachyOS / KDE Plasma and a **browser dashboard (`http://127.0.0.1:8741`)** + CLI (`psctrl`).
 
+## Install with the AppImage
+
+Download it from the [latest release](https://github.com/crashedpixels/DummyPSC/releases/latest), then:
+
+```bash
+chmod +x psctrl-*.AppImage
+./psctrl-*.AppImage setup
+```
+
+`setup` installs the udev rules, background service, and app menu entry, and asks for your sudo password.
+Log out and back in once afterwards. To update, download the new version and run `setup` again.
+
+With the AppImage, use `~/.local/bin/psctrl.AppImage cli` where this page says `psctrl`, and
+`~/.local/bin/psctrl.AppImage daemon` for `psctrld`. It needs x86-64 Linux with glibc 2.35 or newer. If it
+reports a FUSE error, add `--appimage-extract-and-run` as the first option.
+
 ## Install on CachyOS / Arch Linux
 
 ```bash
@@ -80,6 +96,11 @@ daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them.
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## Releasing
+
+Set the version in `psctrl/__init__.py`, `pyproject.toml`, and `PKGBUILD`, commit, then push a matching tag
+such as `v0.1.0`. GitHub Actions builds, tests, and publishes the AppImage.
 
 ## License
 

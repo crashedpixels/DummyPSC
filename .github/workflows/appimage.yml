@@ -1,0 +1,77 @@
+name: AppImage
+
+# Pushing a version tag (v1.2.3) publishes a release. Other runs only build and test.
+on:
+  push:
+    branches: [main, "claude/appimage-**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Oldest supported runner: the AppImage needs at least this glibc (2.35)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Check that the tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(python3 -c 'import psctrl; print(psctrl.__version__)')"
+          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "::error::tag ${GITHUB_REF_NAME} but psctrl is ${version}"; exit 1; }
+          grep -qx "version = \"${version}\"" pyproject.toml
+          grep -qx "pkgver=${version}" PKGBUILD
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests
+      - name: Install system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
+      - run: pip install -r packaging/appimage/requirements.txt
+      - run: packaging/appimage/build.sh
+      - run: packaging/appimage/smoke-test.sh dist/*.AppImage
+      - run: cd dist && sha256sum *.AppImage > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: psctrl-appimage
+          path: |
+            dist/*.AppImage
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: psctrl-appimage
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'EOF'
+          Download the AppImage, make it executable, and run its one-time setup:
+
+          ```bash
+          chmod +x psctrl-*.AppImage
+          ./psctrl-*.AppImage setup
+          ```
+
+          Setup installs device permissions and the background service, and asks for your sudo password. Log out and back in once afterwards.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "psctrl ${GITHUB_REF_NAME}" \
+            --notes-file notes.md --generate-notes dist/*

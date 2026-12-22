@@ -1,0 +1,6 @@
+#!/bin/sh
+here="$(dirname "$(readlink -f "$0")")"
+if [ "${1:-}" = setup ]; then
+    exec bash "$here/usr/share/psctrl/setup.sh"
+fi
+exec "$here/usr/lib/psctrl/psctrl" "$@"
