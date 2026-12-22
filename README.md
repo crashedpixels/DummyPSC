@@ -80,3 +80,7 @@ daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them.
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## License
+
+GNU General Public License v3.0. See [LICENSE](LICENSE).
