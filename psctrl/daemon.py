@@ -27,7 +27,9 @@ from .protocol import (
     identify_sony_model,
     mask_input_imu,
     parse_input_report,
+    rewrite_mac_report,
     transform_output_report,
+    virtual_uniq,
 )
 from .virtual_devices import BUS_BLUETOOTH, UhidDevice, XboxUinputDevice
 
@@ -163,6 +165,7 @@ class RelayDaemon:
         self._phys_fd: int = -1
         self._uhid: UhidDevice | None = None
         self._xbox: XboxUinputDevice | None = None
+        self._random_mac: bytes | None = None  # set when preserve_uniq is off
         self._active_mode: str = config.output_mode
         self._last_state: UnifiedState | None = None
         self._last_sysfs_poll: float = 0.0
@@ -287,7 +290,9 @@ class RelayDaemon:
             if self.config.spoof_edge_as_dualsense and ctrl.model == ControllerModel.DUALSENSE_EDGE:
                 pid = 0x0CE6
                 name = "Sony Interactive Entertainment DualSense Wireless Controller"
-            uniq = ctrl.uniq if self.config.preserve_uniq else ""
+            # Random MACs are locally administered unicast (low bits of the first byte = 10)
+            self._random_mac = None if self.config.preserve_uniq else bytes([random.randrange(256) & 0xFC | 0x02]) + random.randbytes(5)
+            uniq = virtual_uniq(ctrl.uniq, self._random_mac)
             self._uhid = UhidDevice(
                 name=name,
                 vendor=SONY_VID,
@@ -296,7 +301,7 @@ class RelayDaemon:
                 uniq=uniq,
                 bus=ctrl.bus,
             )
-            self.log("info", f"Created virtual Sony device ({SONY_VID:04X}:{pid:04X}) via /dev/uhid")
+            self.log("info", f"Created virtual Sony device ({SONY_VID:04X}:{pid:04X}, uniq={uniq}) via /dev/uhid")
 
     def _close_virtual_locked(self) -> None:
         if self._uhid:
@@ -494,7 +499,8 @@ class RelayDaemon:
                                 # HIDIOCGFEATURE(256) = _IOWR('H', 0x07, 256)
                                 n = fcntl.ioctl(self._phys_fd, 0xC1004807, buf)
                                 data_len = n if isinstance(n, int) and n > 0 else len(buf)
-                                self._uhid.reply_get_report(req_id, 0, bytes(buf[:data_len]))
+                                report = rewrite_mac_report(self.active_ctrl.model, bytes(buf[:data_len]), self._random_mac)
+                                self._uhid.reply_get_report(req_id, 0, report)
                             except OSError as exc:
                                 self._uhid.reply_get_report(req_id, exc.errno or 5, b"")
                         elif ev_kind == "set_report":

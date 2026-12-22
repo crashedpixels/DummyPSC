@@ -70,7 +70,7 @@ class UhidDevice:
     """Virtual native Sony HID controller backed by /dev/uhid.
 
     Creates a genuine /dev/hidraw* node with matching Sony VID/PID, descriptor,
-    and deterministic `uniq` (MAC) so Steam Input recognizes it natively.
+    and deterministic `uniq` (a MAC derived from the physical one) so Steam Input recognizes it natively.
     """
 
     def __init__(

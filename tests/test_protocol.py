@@ -11,8 +11,10 @@ from psctrl.protocol import (
     identify_sony_model,
     mask_input_imu,
     parse_input_report,
+    rewrite_mac_report,
     transform_output_report,
     verify_bt_crc32,
+    virtual_uniq,
 )
 
 
@@ -108,6 +110,33 @@ class TestProtocol(unittest.TestCase):
         masked = mask_input_imu(ControllerModel.DUALSENSE, pkt)
         self.assertEqual(masked[17:29], b"\x00" * 12)
         self.assertTrue(verify_bt_crc32(0xA1, masked))
+
+
+class TestVirtualMac(unittest.TestCase):
+    MAC = bytes.fromhex("a4ae124c9b02")
+    VIRTUAL = bytes.fromhex("a6ae124c9b02")
+
+    def test_uniq(self):
+        self.assertEqual(virtual_uniq("A4:AE:12:4C:9B:02"), "a6:ae:12:4c:9b:02")
+        self.assertEqual(virtual_uniq("", self.MAC), "a4:ae:12:4c:9b:02")
+        for other in ("", "serial123", "aa:bb", "1:2:3:4:5:fff"):
+            self.assertEqual(virtual_uniq(other), other)
+
+    def test_dualsense_bt_report_keeps_valid_crc(self):
+        report = attach_bt_crc32(0xA3, b"\x09" + self.MAC[::-1] + bytes(9))
+        out = rewrite_mac_report(ControllerModel.DUALSENSE, report)
+        self.assertEqual((len(out), out[1:7]), (20, self.VIRTUAL[::-1]))
+        self.assertTrue(verify_bt_crc32(0xA3, out))
+
+    def test_usb_reports(self):
+        out = rewrite_mac_report(ControllerModel.DS4_V2, b"\x12" + self.MAC[::-1] + bytes(9))
+        self.assertEqual(out, b"\x12" + self.VIRTUAL[::-1] + bytes(9))
+        out = rewrite_mac_report(ControllerModel.DS3, b"\xf2\xff\xff\x00" + self.MAC + bytes(7))
+        self.assertEqual(out, b"\xf2\xff\xff\x00" + self.VIRTUAL + bytes(7))
+
+    def test_other_reports_untouched(self):
+        for report in (b"", b"\x09\x01", b"\x05" + bytes(40)):
+            self.assertEqual(rewrite_mac_report(ControllerModel.DUALSENSE, report), report)
 
 
 class TestPowerPolicy(unittest.TestCase):

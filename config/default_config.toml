@@ -12,7 +12,9 @@ output_mode = "sony"
 # For DualSense Edge (0DF2), spoof standard DualSense PID (0CE6) in Sony mode
 spoof_edge_as_dualsense = true
 
-# Keep virtual MAC/uniq deterministic so Steam preserves controller configs
+# Keep the virtual MAC/uniq the same on every connection so Steam preserves controller
+# configs. It is the real MAC with one bit flipped, because the kernel rejects two
+# controllers with the same MAC. false = new random MAC each time.
 preserve_uniq = true
 
 [power]

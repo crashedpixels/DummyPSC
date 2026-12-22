@@ -2,7 +2,7 @@
 
 `psctrl` sits between your physical PlayStation controller (DualShock 3, DualShock 4, DualSense, or DualSense Edge) and Linux/Steam. It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
 
-- **Native Sony mode (`/dev/uhid`)** — preserves Sony VID/PID (`054C:*`), authentic HID report descriptor, and deterministic MAC/`uniq` so Steam Input recognizes it as a genuine DualShock 3/4 or DualSense.
+- **Native Sony mode (`/dev/uhid`)** — preserves Sony VID/PID (`054C:*`), authentic HID report descriptor, and a deterministic MAC/`uniq` (the real one with one bit flipped, since the kernel rejects duplicates) so Steam Input recognizes it as a genuine DualShock 3/4 or DualSense.
 - **Xbox 360 mode (`/dev/uinput`)** — exposes a standard `Microsoft X-Box 360 pad` (`045E:028E`) for games that prefer XInput layout.
 
 Includes both a **native PyQt6 desktop GUI (`psctrl-gui`)** ideal for CachyOS / KDE Plasma and a **browser dashboard (`http://127.0.0.1:8741`)** + CLI (`psctrl`).

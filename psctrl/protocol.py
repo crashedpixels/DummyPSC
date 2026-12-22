@@ -62,6 +62,61 @@ def attach_bt_crc32(seed: int, payload_without_crc: bytes) -> bytes:
     return payload_without_crc + crc.to_bytes(4, "little")
 
 
+# Feature reports carrying the controller's own MAC: (offset, little_endian)
+_MAC_REPORTS: dict[ControllerModel, dict[int, tuple[int, bool]]] = {
+    ControllerModel.DS3: {0xF2: (4, False)},
+    ControllerModel.DS4_V1: {0x12: (1, True), 0x81: (1, True)},
+    ControllerModel.DS4_V2: {0x12: (1, True), 0x81: (1, True)},
+    ControllerModel.DS4_DONGLE: {0x12: (1, True), 0x81: (1, True)},
+    ControllerModel.DUALSENSE: {0x09: (1, True)},
+    ControllerModel.DUALSENSE_EDGE: {0x09: (1, True)},
+}
+
+
+def virtual_mac(mac: bytes) -> bytes:
+    """Derive the virtual controller's MAC (most significant byte first).
+
+    hid-playstation and hid-sony refuse a second device with the same MAC, so the
+    virtual controller cannot reuse the physical one's. Flipping the "locally
+    administered" bit gives a distinct address that is stable per controller.
+    """
+    return bytes([mac[0] ^ 0x02]) + mac[1:]
+
+
+def virtual_uniq(uniq: str, override: bytes | None = None) -> str:
+    """Map a physical `uniq` MAC string to the virtual one (or to `override`)."""
+    if override is None:
+        try:
+            mac = bytes(int(part, 16) for part in uniq.split(":"))  # ValueError if not all bytes
+        except ValueError:
+            return uniq
+        if len(mac) != 6:
+            return uniq
+        override = virtual_mac(mac)
+    return override.hex(":")
+
+
+def rewrite_mac_report(model: ControllerModel, report: bytes, override: bytes | None = None) -> bytes:
+    """Replace the MAC in a feature report so it agrees with `virtual_uniq`."""
+    entry = _MAC_REPORTS.get(model, {}).get(report[0]) if report else None
+    if entry is None:
+        return report
+    offset, little_endian = entry
+    if len(report) < offset + 6:
+        return report
+    mac = report[offset : offset + 6]
+    if little_endian:
+        mac = mac[::-1]
+    mac = virtual_mac(mac) if override is None else override
+    if little_endian:
+        mac = mac[::-1]
+    patched = report[:offset] + mac + report[offset + 6 :]
+    # Bluetooth feature reports end in a CRC the kernel verifies; USB ones do not
+    if verify_bt_crc32(0xA3, report):
+        patched = attach_bt_crc32(0xA3, patched[:-4])
+    return patched
+
+
 @dataclass
 class UnifiedState:
     """Normalized controller state extracted from raw DS3/DS4/DualSense HID reports."""
