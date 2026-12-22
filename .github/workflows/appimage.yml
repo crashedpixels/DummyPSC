@@ -73,5 +73,11 @@ jobs:
 
           Setup installs device permissions and the background service, and asks for your sudo password. Log out and back in once afterwards.
           EOF
-          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "psctrl ${GITHUB_REF_NAME}" \
-            --notes-file notes.md --generate-notes dist/*
+          # The release already exists when the tag was created from GitHub's release page
+          if body="$(gh release view "${GITHUB_REF_NAME}" --json body --jq .body 2>/dev/null)"; then
+            gh release upload "${GITHUB_REF_NAME}" --clobber dist/*
+            [ -n "${body}" ] || gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" --verify-tag --title "psctrl ${GITHUB_REF_NAME}" \
+              --notes-file notes.md --generate-notes dist/*
+          fi
