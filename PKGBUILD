@@ -1,0 +1,29 @@
+# Maintainer: Local CachyOS/Arch User
+pkgname=psctrl
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="PlayStation controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and PyQt6 GUI"
+arch=('any')
+license=('MIT')
+depends=('python' 'bluez' 'bluez-utils')
+optdepends=(
+    'python-pyqt6: native desktop GUI (psctrl-gui)'
+    'steam-devices-git: udev rules for Steam Input hidraw access'
+)
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
+source=()
+sha256sums=()
+
+build() {
+    cd "${startdir}"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "${startdir}"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 config/99-psctrl.rules "$pkgdir/usr/lib/udev/rules.d/99-psctrl.rules"
+    install -Dm644 config/psctrl.service "$pkgdir/usr/lib/systemd/user/psctrl.service"
+    install -Dm644 config/psctrl-gui.desktop "$pkgdir/usr/share/applications/psctrl-gui.desktop"
+    install -Dm644 config/default_config.toml "$pkgdir/etc/psctrl/config.toml"
+}

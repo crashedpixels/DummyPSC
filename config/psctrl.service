@@ -1,0 +1,12 @@
+[Unit]
+Description=psctrl PlayStation Controller Power Manager & Relay Daemon
+After=bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 -m psctrl.daemon --config %h/.config/psctrl/config.toml
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

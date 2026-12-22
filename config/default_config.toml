@@ -1,0 +1,39 @@
+# psctrl configuration (all settings can also be toggled live via CLI or Web UI)
+
+[server]
+host = "127.0.0.1"
+port = 8741
+
+[relay]
+# "sony" = Native DualShock 3/4/DualSense via /dev/uhid (Steam Input native)
+# "xbox" = Virtual Xbox 360 pad via /dev/uinput (045E:028E)
+output_mode = "sony"
+
+# For DualSense Edge (0DF2), spoof standard DualSense PID (0CE6) in Sony mode
+spoof_edge_as_dualsense = true
+
+# Keep virtual MAC/uniq deterministic so Steam preserves controller configs
+preserve_uniq = true
+
+[power]
+# Auto-disconnect Bluetooth controller after idle period (powers off DS3/DS4/DualSense)
+idle_disconnect_enabled = true
+idle_timeout_seconds = 600
+
+# Ignore analog stick micro-jitter below this normalized threshold (0.0 - 0.5)
+stick_deadzone = 0.08
+
+# Lightbar brightness cap (0 = off, 100 = full)
+lightbar_brightness_pct = 25
+dim_on_low_battery = true
+low_battery_threshold_pct = 20
+lightbar_off_when_idle = true
+
+# Bluetooth radio TX power saving
+deduplicate_output_reports = true
+output_rate_limit_hz = 20
+
+# Sensor & actuator power toggles
+suppress_imu = false
+suppress_rumble = false
+release_adaptive_triggers = true

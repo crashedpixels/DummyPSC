@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=psctrl Controller Monitor
+Comment=Monitor PlayStation controller battery/TX rate and toggle Sony/Xbox relay features
+Exec=psctrl-gui
+Icon=input-gaming
+Terminal=false
+Categories=Game;Utility;Settings;

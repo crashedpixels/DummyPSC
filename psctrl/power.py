@@ -1,0 +1,232 @@
+"""Power management policy engine, packet deduplicator, rate limiter, and BlueZ disconnect helper."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import shutil
+import subprocess
+import time
+
+from .protocol import UnifiedState
+
+
+@dataclass
+class PowerConfig:
+    """Mutable runtime toggles for relay & power-saving behavior."""
+
+    output_mode: str = "sony"  # "sony" (uhid) or "xbox" (uinput)
+    spoof_edge_as_dualsense: bool = True
+    preserve_uniq: bool = True
+
+    idle_disconnect_enabled: bool = True
+    idle_timeout_seconds: int = 600
+    stick_deadzone: float = 0.08
+
+    lightbar_brightness_pct: int = 25
+    dim_on_low_battery: bool = True
+    low_battery_threshold_pct: int = 20
+    lightbar_off_when_idle: bool = True
+
+    deduplicate_output_reports: bool = True
+    output_rate_limit_hz: int = 20
+
+    suppress_imu: bool = False
+    suppress_rumble: bool = False
+    release_adaptive_triggers: bool = True
+
+    def update(self, patch: dict) -> list[str]:
+        """Validate and apply partial config updates. Returns list of changed keys."""
+        changed: list[str] = []
+        for key, value in patch.items():
+            if not hasattr(self, key):
+                continue
+            current = getattr(self, key)
+            if isinstance(current, bool):
+                coerced = bool(value) if not isinstance(value, str) else value.lower() in ("1", "true", "yes", "on")
+            elif isinstance(current, int):
+                coerced = int(value)
+            elif isinstance(current, float):
+                coerced = float(value)
+            else:
+                coerced = str(value)
+
+            # Bounds validation
+            if key == "output_mode":
+                coerced = coerced.lower()
+                if coerced not in ("sony", "xbox"):
+                    raise ValueError("output_mode must be 'sony' or 'xbox'")
+            elif key == "idle_timeout_seconds":
+                coerced = max(30, min(3600, coerced))
+            elif key == "stick_deadzone":
+                coerced = max(0.0, min(0.5, coerced))
+            elif key in ("lightbar_brightness_pct", "low_battery_threshold_pct"):
+                coerced = max(0, min(100, coerced))
+            elif key == "output_rate_limit_hz":
+                coerced = max(0, min(250, coerced))
+
+            if coerced != current:
+                setattr(self, key, coerced)
+                changed.append(key)
+        return changed
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class TelemetryStats:
+    """Live packet and power-saving counters."""
+
+    input_packets: int = 0
+    output_packets_received: int = 0
+    output_packets_sent: int = 0
+    output_packets_deduped: int = 0
+    output_packets_throttled: int = 0
+    idle_disconnects: int = 0
+    battery_pct: int | None = None
+    charging: bool = False
+    last_activity_ts: float = 0.0
+    start_ts: float = 0.0
+    input_hz: float = 0.0
+    output_hz: float = 0.0
+
+    def reset(self) -> None:
+        now = time.monotonic()
+        self.input_packets = 0
+        self.output_packets_received = 0
+        self.output_packets_sent = 0
+        self.output_packets_deduped = 0
+        self.output_packets_throttled = 0
+        self.start_ts = now
+
+
+class PowerPolicy:
+    """Evaluates idle timers, lightbar scaling, and outbound report filtering."""
+
+    def __init__(self, config: PowerConfig) -> None:
+        self.config = config
+        now = time.monotonic()
+        self.stats = TelemetryStats(last_activity_ts=now, start_ts=now)
+        self._last_output_payload: bytes | None = None
+        self._last_output_sent_ts: float = 0.0
+        self._rate_window_start: float = now
+        self._rate_in_count: int = 0
+        self._rate_out_count: int = 0
+
+    def record_input(self, state: UnifiedState | None, now: float | None = None) -> bool:
+        """Update activity timer and battery telemetry. Returns True if idle disconnect should fire."""
+        ts = time.monotonic() if now is None else now
+        self.stats.input_packets += 1
+        self._rate_in_count += 1
+        self._roll_hz_window(ts)
+
+        if state is not None:
+            if state.battery_pct is not None:
+                self.stats.battery_pct = state.battery_pct
+                self.stats.charging = state.charging
+            if state.has_activity(self.config.stick_deadzone):
+                self.stats.last_activity_ts = ts
+
+        if not self.config.idle_disconnect_enabled:
+            return False
+        return (ts - self.stats.last_activity_ts) >= self.config.idle_timeout_seconds
+
+    def is_idle(self, idle_grace_seconds: float = 60.0, now: float | None = None) -> bool:
+        ts = time.monotonic() if now is None else now
+        return (ts - self.stats.last_activity_ts) >= idle_grace_seconds
+
+    def idle_seconds(self, now: float | None = None) -> float:
+        ts = time.monotonic() if now is None else now
+        return max(0.0, ts - self.stats.last_activity_ts)
+
+    def effective_lightbar_scale(self, now: float | None = None) -> float:
+        """Compute [0.0, 1.0] lightbar brightness multiplier given power toggles."""
+        base = self.config.lightbar_brightness_pct / 100.0
+        if self.config.lightbar_off_when_idle and self.is_idle(60.0, now=now):
+            return 0.0
+        if (
+            self.config.dim_on_low_battery
+            and not self.stats.charging
+            and self.stats.battery_pct is not None
+            and self.stats.battery_pct <= self.config.low_battery_threshold_pct
+        ):
+            return min(base, 0.15)
+        return base
+
+    def should_send_output(self, payload: bytes, now: float | None = None) -> bool:
+        """Apply deduplication and TX rate limiting to outbound HID reports."""
+        ts = time.monotonic() if now is None else now
+        self.stats.output_packets_received += 1
+
+        if self.config.deduplicate_output_reports and payload == self._last_output_payload:
+            self.stats.output_packets_deduped += 1
+            return False
+
+        limit_hz = self.config.output_rate_limit_hz
+        if limit_hz > 0:
+            min_interval = 1.0 / limit_hz
+            if (ts - self._last_output_sent_ts) < min_interval:
+                self.stats.output_packets_throttled += 1
+                return False
+
+        self._last_output_payload = payload
+        self._last_output_sent_ts = ts
+        self.stats.output_packets_sent += 1
+        self._rate_out_count += 1
+        self._roll_hz_window(ts)
+        return True
+
+    def _roll_hz_window(self, ts: float) -> None:
+        elapsed = ts - self._rate_window_start
+        if elapsed >= 1.0:
+            self.stats.input_hz = round(self._rate_in_count / elapsed, 1)
+            self.stats.output_hz = round(self._rate_out_count / elapsed, 1)
+            self._rate_window_start = ts
+            self._rate_in_count = 0
+            self._rate_out_count = 0
+
+
+def disconnect_bluetooth_device(mac: str) -> tuple[bool, str]:
+    """Disconnect a Bluetooth controller via BlueZ D-Bus (busctl) or bluetoothctl.
+
+    Disconnecting a paired DS3/DS4/DualSense over BlueZ powers off the controller cleanly.
+    """
+    normalized = mac.strip().upper().replace("-", ":")
+    if not normalized or ":" not in normalized:
+        return False, "No valid Bluetooth MAC address associated with this controller"
+
+    path_suffix = "dev_" + normalized.replace(":", "_")
+    dbus_path = f"/org/bluez/hci0/{path_suffix}"
+
+    busctl = shutil.which("busctl")
+    if busctl:
+        try:
+            res = subprocess.run(
+                [busctl, "call", "org.bluez", dbus_path, "org.bluez.Device1", "Disconnect"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                return True, f"Disconnected {normalized} via BlueZ D-Bus"
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    btctl = shutil.which("bluetoothctl")
+    if btctl:
+        try:
+            res = subprocess.run(
+                [btctl, "disconnect", normalized],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                return True, f"Disconnected {normalized} via bluetoothctl"
+            return False, res.stderr.strip() or res.stdout.strip() or "bluetoothctl failed"
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, str(exc)
+
+    return False, "Neither busctl nor bluetoothctl found on PATH"

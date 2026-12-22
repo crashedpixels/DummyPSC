@@ -1,1 +1,61 @@
-# DummyPSC
+# psctrl — PlayStation Controller Power Manager, Relay & GUI for CachyOS / Arch Linux
+
+`psctrl` sits between your physical PlayStation controller (DualShock 3, DualShock 4, DualSense, or DualSense Edge) and Linux/Steam. It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
+
+- **Native Sony mode (`/dev/uhid`)** — preserves Sony VID/PID (`054C:*`), authentic HID report descriptor, and deterministic MAC/`uniq` so Steam Input recognizes it as a genuine DualShock 3/4 or DualSense.
+- **Xbox 360 mode (`/dev/uinput`)** — exposes a standard `Microsoft X-Box 360 pad` (`045E:028E`) for games that prefer XInput layout.
+
+Includes both a **native PyQt6 desktop GUI (`psctrl-gui`)** ideal for CachyOS / KDE Plasma and a **browser dashboard (`http://127.0.0.1:8741`)** + CLI (`psctrl`).
+
+## Install on CachyOS / Arch Linux
+
+```bash
+# 1. Install build & GUI dependencies
+sudo pacman -S python python-build python-installer python-wheel python-setuptools python-pyqt6 bluez bluez-utils
+
+# 2. Extract psctrl-linux.zip, cd into psctrl/, and build/install the package
+makepkg -si
+
+# 3. Load kernel modules & reload udev rules
+sudo modprobe uhid uinput
+sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# 4. Ensure your user is in the 'input' group (log out & back in once)
+sudo usermod -aG input "$USER"
+
+# 5. Copy default config and enable the background daemon
+mkdir -p ~/.config/psctrl
+cp /etc/psctrl/config.toml ~/.config/psctrl/config.toml
+systemctl --user enable --now psctrl.service
+
+# 6. Launch the native desktop GUI (or pick "psctrl Controller Monitor" in your app menu)
+psctrl-gui
+```
+
+## Quick Test Without a Controller
+
+```bash
+# Terminal 1: start daemon in simulation mode
+psctrld --simulate
+
+# Terminal 2: launch native desktop GUI (or open http://127.0.0.1:8741)
+psctrl-gui
+```
+
+## Project Structure
+
+- `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, `systemd` user unit, and `.desktop` launcher.
+- `psctrl/gui.py` — Native PyQt6 desktop GUI (`psctrl-gui`) with live telemetry cards, Sony/Xbox switcher, sliders/toggles, and event log.
+- `psctrl/web/index.html` — Lightweight browser monitor served by `psctrld`.
+- `psctrl/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
+- `psctrl/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
+- `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
+- `psctrl/protocol.py` — Sony VID/PID database, Bluetooth CRC32 checksums (`0xA1`/`0xA2`), DS4/DualSense report parsers, IMU masking, and output report transforms.
+- `psctrl/cli.py` — CLI client (`psctrl status`, `psctrl mode sony|xbox`, `psctrl set <key> <val>`, `psctrl disconnect`).
+- `config/99-psctrl.rules`, `config/psctrl.service`, `config/psctrl-gui.desktop`, `config/default_config.toml` — System integration configs.
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
