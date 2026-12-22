@@ -25,6 +25,8 @@ class PowerConfig:
     lightbar_brightness_pct: int = 25
     dim_on_low_battery: bool = True
     low_battery_threshold_pct: int = 20
+    read_battery_voltage: bool = True
+    battery_capacity_mah: int = 0  # 0 = use the original battery's rating for the model
     lightbar_off_when_idle: bool = True
 
     deduplicate_output_reports: bool = True
@@ -61,6 +63,8 @@ class PowerConfig:
                 coerced = max(0.0, min(0.5, coerced))
             elif key in ("lightbar_brightness_pct", "low_battery_threshold_pct"):
                 coerced = max(0, min(100, coerced))
+            elif key == "battery_capacity_mah":
+                coerced = max(0, min(10000, coerced))
             elif key == "output_rate_limit_hz":
                 coerced = max(0, min(250, coerced))
 

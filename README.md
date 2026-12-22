@@ -42,6 +42,27 @@ psctrld --simulate
 psctrl-gui
 ```
 
+## Battery Monitoring
+
+`psctrl battery`, the GUI, and the web page show:
+
+| Reading | Source |
+|---|---|
+| Battery % | Reported by the controller, in ~10% steps |
+| Voltage | Reported by DualSense / DualSense Edge only, through an undocumented read-only command |
+| Drain rate, time left | Calculated from % over controller-on time since the last charge |
+| mA, W | **Estimated** as drain rate × battery capacity (× voltage). No controller reports current |
+
+The estimates are averages, need at least one battery step (often 30+ minutes) to appear, and assume the
+original battery's capacity. For a worn or replaced battery, set the real one:
+
+```bash
+psctrl set battery_capacity_mah 1300
+```
+
+To stop voltage requests: `psctrl set read_battery_voltage off`. Changes made with `psctrl set` last until the
+daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them.
+
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, `systemd` user unit, and `.desktop` launcher.

@@ -23,11 +23,15 @@ from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
     ControllerModel,
     SONY_VID,
+    TEST_RESULT_REPORT,
     UnifiedState,
+    build_battery_voltage_request,
     identify_sony_model,
     mask_input_imu,
+    parse_battery_voltage_reply,
     parse_input_report,
     rewrite_mac_report,
+    supports_battery_voltage,
     transform_output_report,
     virtual_uniq,
 )
@@ -39,6 +43,9 @@ from .virtual_devices import BUS_BLUETOOTH, UhidDevice, XboxUinputDevice
 HIDIOCGRDESCSIZE = 0x80044801
 HIDIOCGRDESC = 0x90044802
 HID_MAX_DESCRIPTOR_SIZE = 4096
+
+VOLTAGE_POLL_SECONDS = 60.0
+VOLTAGE_MAX_FAILURES = 3
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
 
@@ -132,6 +139,33 @@ def discover_sony_controllers() -> list[PhysicalController]:
     return found
 
 
+def _get_feature(fd: int, report_id: int) -> bytes:
+    buf = bytearray(256)
+    buf[0] = report_id
+    # HIDIOCGFEATURE(256) = _IOWR('H', 0x07, 256)
+    n = fcntl.ioctl(fd, 0xC1004807, buf)
+    return bytes(buf[: n if isinstance(n, int) and n > 0 else len(buf)])
+
+
+def _set_feature(fd: int, report: bytes) -> None:
+    # HIDIOCSFEATURE(len) = _IOWR('H', 0x06, len)
+    fcntl.ioctl(fd, (3 << 30) | (len(report) << 16) | (ord("H") << 8) | 0x06, bytearray(report))
+
+
+def read_battery_voltage(fd: int, bluetooth: bool) -> int | None:
+    """Ask a DualSense for its battery voltage in mV. Blocks; None if it does not answer."""
+    try:
+        _set_feature(fd, build_battery_voltage_request(bluetooth))
+        for _ in range(5):
+            millivolts = parse_battery_voltage_reply(_get_feature(fd, TEST_RESULT_REPORT))
+            if millivolts is not None:
+                return millivolts
+            time.sleep(0.01)
+    except OSError:
+        pass
+    return None
+
+
 def load_config_file(path: Path | None) -> tuple[PowerConfig, str, int]:
     cfg = PowerConfig()
     host = "127.0.0.1"
@@ -169,6 +203,10 @@ class RelayDaemon:
         self._active_mode: str = config.output_mode
         self._last_state: UnifiedState | None = None
         self._last_sysfs_poll: float = 0.0
+        self._voltage_mv: int | None = None
+        self._voltage_failures: int = 0
+        self._next_voltage_poll: float = 0.0
+        self._voltage_thread: threading.Thread | None = None
 
         self.log("info", "psctrld initialized" + (" (simulation mode)" if simulate else ""))
 
@@ -200,10 +238,11 @@ class RelayDaemon:
                 "controller": ctrl,
                 "active_mode": self._active_mode,
                 "config": self.config.to_dict(),
-                "battery_tracking": self.battery.get_summary(self.active_ctrl.uniq if self.active_ctrl else None).to_dict(),
+                "battery_tracking": self._battery_summary_locked(),
                 "telemetry": {
                     "battery_pct": stats.battery_pct,
                     "charging": stats.charging,
+                    "voltage_mv": self._voltage_mv,
                     "input_packets": stats.input_packets,
                     "output_packets_received": stats.output_packets_received,
                     "output_packets_sent": stats.output_packets_sent,
@@ -219,11 +258,55 @@ class RelayDaemon:
                 "logs": list(self.logs),
             }
 
+    def _battery_summary_locked(self) -> dict:
+        mac = self.active_ctrl.uniq if self.active_ctrl else None
+        return self.battery.get_summary(mac, self.config.battery_capacity_mah).to_dict()
+
+    def _maybe_poll_voltage_locked(self) -> None:
+        """Start a voltage read when one is due.
+
+        It runs on its own thread and descriptor because a Bluetooth feature report
+        round trip would otherwise hold up input.
+        """
+        ctrl = self.active_ctrl
+        if not ctrl or self._phys_fd < 0 or not self.config.read_battery_voltage:
+            return
+        if not supports_battery_voltage(ctrl.model) or self._voltage_failures >= VOLTAGE_MAX_FAILURES:
+            return
+        now = time.monotonic()
+        if now < self._next_voltage_poll or (self._voltage_thread and self._voltage_thread.is_alive()):
+            return
+        self._next_voltage_poll = now + VOLTAGE_POLL_SECONDS
+        fd = os.dup(self._phys_fd)
+        self._voltage_thread = threading.Thread(target=self._voltage_worker, args=(ctrl, fd), daemon=True)
+        self._voltage_thread.start()
+
+    def _voltage_worker(self, ctrl: PhysicalController, fd: int) -> None:
+        try:
+            millivolts = read_battery_voltage(fd, ctrl.bus == BUS_BLUETOOTH)
+        finally:
+            os.close(fd)
+        with self.lock:
+            if self.active_ctrl is not ctrl or not self.config.read_battery_voltage:
+                return
+            self._voltage_mv = millivolts
+            if millivolts is not None:
+                self._voltage_failures = 0
+                return
+            self._voltage_failures += 1
+            if self._voltage_failures == VOLTAGE_MAX_FAILURES:
+                self.log("info", "Controller does not report battery voltage; not asking again until it reconnects")
+
     def update_config(self, patch: dict) -> dict:
         with self.lock:
             changed = self.config.update(patch)
             if changed:
                 self.log("info", f"Updated toggles: {', '.join(changed)}")
+            if "read_battery_voltage" in changed:
+                self._voltage_failures = 0
+                self._next_voltage_poll = 0.0
+                if not self.config.read_battery_voltage:
+                    self._voltage_mv = None
             if "output_mode" in changed:
                 self._switch_output_mode_locked(self.config.output_mode)
         return self.get_status()
@@ -232,7 +315,7 @@ class RelayDaemon:
         with self.lock:
             mac = self.active_ctrl.uniq if self.active_ctrl else None
             return {
-                "summary": self.battery.get_summary(mac).to_dict(),
+                "summary": self._battery_summary_locked(),
                 "history": self.battery.get_history(mac=mac, limit=limit),
             }
 
@@ -241,7 +324,7 @@ class RelayDaemon:
             mac = self.active_ctrl.uniq if self.active_ctrl else None
             self.battery.clear(mac)
             self.log("info", "Battery history cleared")
-            return {"summary": self.battery.get_summary(mac).to_dict(), "history": []}
+            return {"summary": self._battery_summary_locked(), "history": []}
 
     def reset_stats(self) -> dict:
         with self.lock:
@@ -321,6 +404,9 @@ class RelayDaemon:
             self._phys_fd = -1
         self.active_ctrl = None
         self._last_state = None
+        self._voltage_mv = None
+        self._voltage_failures = 0
+        self._next_voltage_poll = 0.0
 
     def run_loop(self) -> None:
         if self.simulate:
@@ -343,7 +429,9 @@ class RelayDaemon:
             self.policy.stats.battery_pct = 74
             self.policy.stats.charging = False
             now_wall = time.time()
-            for i, pct in enumerate((92, 89, 85, 81, 78, 74)):
+            self._voltage_mv = 3820
+            for i in range(16):  # 75 minutes of play, one sample every 5 minutes
+                pct = round(92 - i * 1.2)
                 self.battery.record(
                     mac="A4:AE:12:4C:9B:02",
                     model="dualsense",
@@ -353,7 +441,8 @@ class RelayDaemon:
                     lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
                     input_hz=20.0,
                     output_hz=10.0,
-                    now=now_wall - (5 - i) * 900.0,
+                    voltage_mv=3980 - i * 11,
+                    now=now_wall - (15 - i) * 300.0,
                     force=True,
                 )
             self.log("info", "Simulated DualSense attached (MAC A4:AE:12:4C:9B:02)")
@@ -383,6 +472,7 @@ class RelayDaemon:
                         lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
                         input_hz=self.policy.stats.input_hz,
                         output_hz=self.policy.stats.output_hz,
+                        voltage_mv=self._voltage_mv,
                     )
                 # Simulate outbound LED/rumble packets from Steam Input
                 if tick % 2 == 0:
@@ -465,6 +555,7 @@ class RelayDaemon:
                                 lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
                                 input_hz=self.policy.stats.input_hz,
                                 output_hz=self.policy.stats.output_hz,
+                                voltage_mv=self._voltage_mv,
                             )
 
                         if self._active_mode == "xbox" and self._xbox and state is not None:
@@ -493,13 +584,8 @@ class RelayDaemon:
                                     pass
                         elif ev_kind == "get_report":
                             req_id, rnum = struct.unpack_from("<IB", payload, 0)
-                            buf = bytearray(256)
-                            buf[0] = rnum
                             try:
-                                # HIDIOCGFEATURE(256) = _IOWR('H', 0x07, 256)
-                                n = fcntl.ioctl(self._phys_fd, 0xC1004807, buf)
-                                data_len = n if isinstance(n, int) and n > 0 else len(buf)
-                                report = rewrite_mac_report(self.active_ctrl.model, bytes(buf[:data_len]), self._random_mac)
+                                report = rewrite_mac_report(self.active_ctrl.model, _get_feature(self._phys_fd, rnum), self._random_mac)
                                 self._uhid.reply_get_report(req_id, 0, report)
                             except OSError as exc:
                                 self._uhid.reply_get_report(req_id, exc.errno or 5, b"")
@@ -507,14 +593,12 @@ class RelayDaemon:
                             req_id, _rnum, _rtype, rsize = struct.unpack_from("<IBBH", payload, 0)
                             rbytes = payload[8 : 8 + min(rsize, 4096)]
                             try:
-                                # HIDIOCSFEATURE(len) = _IOWR('H', 0x06, len)
-                                ioc = (3 << 30) | (len(rbytes) << 16) | (ord("H") << 8) | 0x06
-                                buf = bytearray(rbytes)
-                                fcntl.ioctl(self._phys_fd, ioc, buf)
+                                _set_feature(self._phys_fd, rbytes)
                                 self._uhid.reply_set_report(req_id, 0)
                             except OSError as exc:
                                 self._uhid.reply_set_report(req_id, exc.errno or 5)
 
+                self._maybe_poll_voltage_locked()
                 pending = self.policy.take_pending_output() if self._phys_fd >= 0 else None
                 if pending is not None:
                     try:

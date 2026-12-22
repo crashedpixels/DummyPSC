@@ -267,6 +267,7 @@ class PsctrlWindow(QMainWindow):
             ("suppress_rumble", "Suppress Rumble / Haptics"),
             ("release_adaptive_triggers", "Release Adaptive Trigger Holding Torque"),
             ("spoof_edge_as_dualsense", "Spoof DualSense Edge as Standard DS5"),
+            ("read_battery_voltage", "Read Battery Voltage (DualSense, once a minute)"),
         ]
         for key, label in check_specs:
             cb = QCheckBox(label)
@@ -280,6 +281,7 @@ class PsctrlWindow(QMainWindow):
             ("idle_timeout_seconds", "Idle Timeout", 30, 1800, 1.0, "s"),
             ("stick_deadzone", "Stick Deadzone", 0, 30, 0.01, ""),
             ("lightbar_brightness_pct", "Lightbar Cap", 0, 100, 1.0, "%"),
+            ("battery_capacity_mah", "Battery Capacity (0 = original)", 0, 5000, 1.0, " mAh"),
             ("output_rate_limit_hz", "Output TX Rate Cap", 0, 120, 1.0, " Hz"),
         ]
         for row, (key, label, lo, hi, scale, unit) in enumerate(slider_specs):
@@ -331,6 +333,7 @@ class PsctrlWindow(QMainWindow):
         bat_lay.addLayout(bat_hdr)
         self.lbl_bat_track = QLabel("Waiting for samples…")
         self.lbl_bat_track.setObjectName("Muted")
+        self.lbl_bat_track.setWordWrap(True)
         bat_lay.addWidget(self.lbl_bat_track)
         self.bat_chart = BatteryChartWidget()
         bat_lay.addWidget(self.bat_chart)
@@ -400,7 +403,8 @@ class PsctrlWindow(QMainWindow):
             else "No Sony controller connected"
         )
         self.val_bat.setText(f"{t['battery_pct']}%" if t["battery_pct"] is not None else "—")
-        self.sub_bat.setText("Charging" if t["charging"] else "On battery")
+        volts = f" · {t['voltage_mv'] / 1000:.2f} V" if t.get("voltage_mv") else ""
+        self.sub_bat.setText(("Charging" if t["charging"] else "On battery") + volts)
         self.val_hz.setText(f"{t['input_hz']} / {t['output_hz']} Hz")
         self.sub_hz.setText("Input / Output TX")
         saved = t["output_packets_deduped"] + t["output_packets_throttled"]
@@ -432,7 +436,8 @@ class PsctrlWindow(QMainWindow):
             s = b["summary"]
             drain = f"{s['drain_pct_per_hour']}%/hr" if s["drain_pct_per_hour"] is not None else ("Charging" if s["charging"] else "Collecting data")
             eta = f"{s['estimated_minutes_left'] // 60}h {s['estimated_minutes_left'] % 60}m left" if s["estimated_minutes_left"] is not None else "—"
-            self.lbl_bat_track.setText(f"Drain: {drain} · Est: {eta} · Drop: {s['session_drop_pct']}% · {s['samples']} pts")
+            power = f"\n≈{s['estimated_current_ma']} mA / {s['estimated_power_w']} W (estimated)" if s.get("estimated_current_ma") is not None else ""
+            self.lbl_bat_track.setText(f"Drain: {drain} · Est: {eta} · Drop: {s['session_drop_pct']}% · {s['samples']} pts{power}")
             self.bat_chart.set_history(b["history"])
         except urllib.error.URLError as exc:
             self.lbl_bat_track.setText(f"Battery API unavailable ({exc.reason}) — restart psctrl.service")

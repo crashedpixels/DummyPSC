@@ -214,6 +214,15 @@
           <input type="checkbox" id="spoof_edge_as_dualsense" onchange="setCfg({spoof_edge_as_dualsense: this.checked})" />
         </div>
 
+        <div class="control-row">
+          <div><label>Read Battery Voltage</label><div class="desc">DualSense only, once a minute</div></div>
+          <input type="checkbox" id="read_battery_voltage" onchange="setCfg({read_battery_voltage: this.checked})" />
+        </div>
+        <div class="control-row">
+          <div><label>Battery Capacity: <span id="lbl-cap">0</span> mAh</label><div class="desc">For mA/W estimates; 0 = original battery</div></div>
+          <input type="range" min="0" max="5000" step="10" id="battery_capacity_mah" onchange="setCfg({battery_capacity_mah: Number(this.value)})" />
+        </div>
+
         <div class="actions">
           <button class="btn danger" onclick="disconnectNow()">Disconnect Controller</button>
           <button class="btn" onclick="resetStats()">Reset Counters</button>
@@ -282,7 +291,7 @@
         : 'No Sony controller connected';
 
       document.getElementById('bat-val').textContent = t.battery_pct !== null ? `${t.battery_pct}%` : '—';
-      document.getElementById('bat-sub').textContent = t.charging ? 'Charging' : 'On battery';
+      document.getElementById('bat-sub').textContent = (t.charging ? 'Charging' : 'On battery') + (t.voltage_mv ? ` · ${(t.voltage_mv / 1000).toFixed(2)} V` : '');
       document.getElementById('hz-val').textContent = `${t.input_hz} / ${t.output_hz} Hz`;
       const saved = t.output_packets_deduped + t.output_packets_throttled;
       document.getElementById('saved-val').textContent = saved.toLocaleString();
@@ -293,10 +302,11 @@
       document.getElementById('btn-sony').classList.toggle('active', cfg.output_mode === 'sony');
       document.getElementById('btn-xbox').classList.toggle('active', cfg.output_mode === 'xbox');
 
-      ['idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense'].forEach(k => setChecked(k, cfg[k]));
+      ['idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense','read_battery_voltage'].forEach(k => setChecked(k, cfg[k]));
       setRange('idle_timeout_seconds', 'lbl-timeout', cfg.idle_timeout_seconds);
       setRange('stick_deadzone', 'lbl-dz', cfg.stick_deadzone);
       setRange('lightbar_brightness_pct', 'lbl-led', cfg.lightbar_brightness_pct);
+      setRange('battery_capacity_mah', 'lbl-cap', cfg.battery_capacity_mah);
       setRange('output_rate_limit_hz', 'lbl-rate', cfg.output_rate_limit_hz);
 
       const logsEl = document.getElementById('logs');
@@ -325,8 +335,9 @@
         const s = b.summary;
         const drain = s.drain_pct_per_hour !== null ? `${s.drain_pct_per_hour}%/hr` : (s.charging ? 'Charging' : 'Collecting data');
         const eta = s.estimated_minutes_left !== null ? `${Math.floor(s.estimated_minutes_left / 60)}h ${s.estimated_minutes_left % 60}m left` : '—';
+        const power = s.estimated_current_ma !== null ? ` · ≈${s.estimated_current_ma} mA / ${s.estimated_power_w} W (estimated)` : '';
         document.getElementById('bat-track-summary').textContent =
-          `Drain: ${drain} · Est: ${eta} · Drop: ${s.session_drop_pct}% · ${s.samples} samples`;
+          `Drain: ${drain} · Est: ${eta} · Drop: ${s.session_drop_pct}% · ${s.samples} samples${power}`;
         renderBatteryChart(b.history);
       } catch (_) {}
     }

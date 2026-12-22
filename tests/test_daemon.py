@@ -93,6 +93,16 @@ class TestRelayLoop(unittest.TestCase):
         self.assertEqual(self.xbox.call_count, 3)
         self.assertTrue(self.thread.is_alive())
 
+    def test_voltage_is_polled_and_gives_up_when_unsupported(self):
+        with mock.patch.object(d, "VOLTAGE_POLL_SECONDS", 0.0), \
+                mock.patch.object(d, "read_battery_voltage", side_effect=[3800] + [None] * 9) as read:
+            self.thread.start()
+            for _ in range(10):
+                self.pad.send(self._idle_report())
+                time.sleep(0.03)
+            self.assertEqual(read.call_count, 1 + d.VOLTAGE_MAX_FAILURES)
+            self.assertIsNone(self.daemon.get_status()["telemetry"]["voltage_mv"])
+
 
 class TestHttpApi(unittest.TestCase):
     def setUp(self):

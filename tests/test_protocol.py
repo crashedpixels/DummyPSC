@@ -8,8 +8,10 @@ from psctrl.protocol import (
     SONY_VID,
     UnifiedState,
     attach_bt_crc32,
+    build_battery_voltage_request,
     identify_sony_model,
     mask_input_imu,
+    parse_battery_voltage_reply,
     parse_input_report,
     rewrite_mac_report,
     transform_output_report,
@@ -110,6 +112,24 @@ class TestProtocol(unittest.TestCase):
         masked = mask_input_imu(ControllerModel.DUALSENSE, pkt)
         self.assertEqual(masked[17:29], b"\x00" * 12)
         self.assertTrue(verify_bt_crc32(0xA1, masked))
+
+
+class TestBatteryVoltage(unittest.TestCase):
+    def test_request(self):
+        usb = build_battery_voltage_request(bluetooth=False)
+        self.assertEqual(usb, b"\x80\x04\x03" + bytes(61))
+        bt = build_battery_voltage_request(bluetooth=True)
+        self.assertEqual((len(bt), bt[:3]), (64, b"\x80\x04\x03"))
+        self.assertTrue(verify_bt_crc32(0x53, bt))
+
+    def test_reply(self):
+        def reply(status, mv):
+            return bytes([0x81, 4, 3, status]) + mv.to_bytes(2, "little") + bytes(58)
+        self.assertEqual(parse_battery_voltage_reply(reply(2, 3842)), 3842)
+        self.assertIsNone(parse_battery_voltage_reply(reply(1, 3842)))  # still running
+        self.assertIsNone(parse_battery_voltage_reply(reply(2, 0)))
+        self.assertIsNone(parse_battery_voltage_reply(b"\x81" + bytes(63)))
+        self.assertIsNone(parse_battery_voltage_reply(b""))
 
 
 class TestVirtualMac(unittest.TestCase):

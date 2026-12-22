@@ -117,6 +117,36 @@ def rewrite_mac_report(model: ControllerModel, report: bytes, override: bytes | 
     return patched
 
 
+# DualSense factory test channel: write [0x80, device, action], then poll 0x81 until it
+# echoes the command with status 2. "Analog data / battery" (4, 3) only reads; its
+# result starts with the battery voltage in mV. Undocumented; command and layout as
+# used by daidr/dualsense-tester and dualshock-tools.
+TEST_COMMAND_REPORT = 0x80
+TEST_RESULT_REPORT = 0x81
+TEST_REPORT_SIZE = 64
+_READ_BATTERY_COMMAND = bytes([4, 3])
+
+
+def supports_battery_voltage(model: ControllerModel) -> bool:
+    return model in (ControllerModel.DUALSENSE, ControllerModel.DUALSENSE_EDGE)
+
+
+def build_battery_voltage_request(bluetooth: bool) -> bytes:
+    report = (bytes([TEST_COMMAND_REPORT]) + _READ_BATTERY_COMMAND).ljust(TEST_REPORT_SIZE, b"\x00")
+    if bluetooth:
+        # Feature reports sent to the controller use seed 0x53, unlike the 0xA3 of replies
+        report = attach_bt_crc32(0x53, report[:-4])
+    return report
+
+
+def parse_battery_voltage_reply(report: bytes) -> int | None:
+    """Return millivolts, or None if this is not a finished, plausible answer."""
+    if len(report) < 6 or report[:4] != bytes([TEST_RESULT_REPORT]) + _READ_BATTERY_COMMAND + b"\x02":
+        return None
+    millivolts = int.from_bytes(report[4:6], "little")
+    return millivolts if 2500 <= millivolts <= 4500 else None
+
+
 @dataclass
 class UnifiedState:
     """Normalized controller state extracted from raw DS3/DS4/DualSense HID reports."""

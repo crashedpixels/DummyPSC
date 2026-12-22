@@ -31,6 +31,13 @@ dim_on_low_battery = true
 low_battery_threshold_pct = 20
 lightbar_off_when_idle = true
 
+# Battery monitoring: ask DualSense controllers for their voltage once a minute, using an
+# undocumented read-only command (other models only report a percentage)
+read_battery_voltage = true
+# Capacity in mAh for the mA/W estimates; 0 = original battery for the model. Set this if
+# you replaced the battery or yours is worn.
+battery_capacity_mah = 0
+
 # Bluetooth radio TX power saving
 deduplicate_output_reports = true
 output_rate_limit_hz = 20
