@@ -269,7 +269,12 @@ class RelayDaemon:
             self.log("info", f"Output mode switched to '{mode}'")
             return
         self._close_virtual_locked()
-        self._open_virtual_locked(self.active_ctrl)
+        try:
+            self._open_virtual_locked(self.active_ctrl)
+        except OSError as exc:
+            self.log("error", f"Failed to create virtual device in '{mode}' mode: {exc}")
+            self._teardown_hardware_locked()  # the relay loop will retry
+            return
         self.log("info", f"Re-registered virtual device in '{mode}' mode")
 
     def _open_virtual_locked(self, ctrl: PhysicalController) -> None:
@@ -310,6 +315,7 @@ class RelayDaemon:
                 pass
             self._phys_fd = -1
         self.active_ctrl = None
+        self._last_state = None
 
     def run_loop(self) -> None:
         if self.simulate:
@@ -381,6 +387,19 @@ class RelayDaemon:
 
     def _run_hardware(self) -> None:
         while self.running:
+            try:
+                self._relay_until_stopped()
+            except Exception as exc:  # keep the daemon alive; re-attach from scratch
+                with self.lock:
+                    self.log("error", f"Relay error, re-attaching: {exc}")
+                    self._teardown_hardware_locked()
+                time.sleep(2.0)
+        with self.lock:
+            self._teardown_hardware_locked()
+
+    def _relay_until_stopped(self) -> None:
+        next_disconnect_try = 0.0
+        while self.running:
             if not self.active_ctrl:
                 candidates = discover_sony_controllers()
                 if candidates:
@@ -390,11 +409,14 @@ class RelayDaemon:
                         with self.lock:
                             self.active_ctrl = ctrl
                             self._phys_fd = fd
+                            self._last_sysfs_poll = 0.0
+                            self.policy.on_attach()
                             self._open_virtual_locked(ctrl)
                             self.log("info", f"Attached {ctrl.name} ({ctrl.hidraw_path}, uniq={ctrl.uniq})")
                     except OSError as exc:
                         with self.lock:
-                            self.log("error", f"Failed to open {ctrl.hidraw_path}: {exc}")
+                            self.log("error", f"Failed to attach {ctrl.hidraw_path}: {exc}")
+                            self._teardown_hardware_locked()
                         time.sleep(2.0)
                         continue
                 else:
@@ -406,7 +428,9 @@ class RelayDaemon:
                 fds.append(self._uhid.fd)
 
             try:
-                readable, _, _ = select.select(fds, [], [], 0.25)
+                # Wake sooner while a throttled output report is waiting
+                timeout = 0.01 if self.policy.has_pending_output() else 0.25
+                readable, _, _ = select.select(fds, [], [], timeout)
             except (OSError, ValueError):
                 with self.lock:
                     self._teardown_hardware_locked()
@@ -444,7 +468,7 @@ class RelayDaemon:
                             out_raw = mask_input_imu(self.active_ctrl.model, raw) if self.config.suppress_imu else raw
                             self._uhid.send_input(out_raw)
 
-                        if idle_fired:
+                        if idle_fired and self.active_ctrl.bus == BUS_BLUETOOTH and time.monotonic() >= next_disconnect_try:
                             should_disconnect_mac = self.active_ctrl.uniq
 
                 if self._uhid and self._uhid.fd in readable and self.active_ctrl:
@@ -485,17 +509,28 @@ class RelayDaemon:
                             except OSError as exc:
                                 self._uhid.reply_set_report(req_id, exc.errno or 5)
 
+                pending = self.policy.take_pending_output() if self._phys_fd >= 0 else None
+                if pending is not None:
+                    try:
+                        os.write(self._phys_fd, pending)
+                    except OSError:
+                        pass
+
             now_mono = time.monotonic()
-            if self.active_ctrl and (now_mono - self._last_sysfs_poll) >= 10.0:
+            # Only fall back to sysfs when input reports carry no battery level: the
+            # two sources round differently and would alternate in the history.
+            ctrl = self.active_ctrl
+            state = self._last_state
+            if ctrl and (state is None or state.battery_pct is None) and (now_mono - self._last_sysfs_poll) >= 10.0:
                 self._last_sysfs_poll = now_mono
-                sys_pct, sys_chg = read_sysfs_battery()
+                sys_pct, sys_chg = read_sysfs_battery(ctrl.uniq)
                 if sys_pct is not None:
                     with self.lock:
                         self.policy.stats.battery_pct = sys_pct
                         self.policy.stats.charging = sys_chg
                         self.battery.record(
-                            mac=self.active_ctrl.uniq,
-                            model=self.active_ctrl.model.value,
+                            mac=ctrl.uniq,
+                            model=ctrl.model.value,
                             battery_pct=sys_pct,
                             charging=sys_chg,
                             output_mode=self._active_mode,
@@ -507,13 +542,12 @@ class RelayDaemon:
             if should_disconnect_mac:
                 ok, msg = disconnect_bluetooth_device(should_disconnect_mac)
                 with self.lock:
-                    self.policy.stats.idle_disconnects += 1
                     self.log("warn", f"Idle timeout reached — {msg}")
                     if ok:
+                        self.policy.stats.idle_disconnects += 1
                         self._teardown_hardware_locked()
-
-        with self.lock:
-            self._teardown_hardware_locked()
+                    else:
+                        next_disconnect_try = time.monotonic() + 30.0
 
 
 def make_http_handler(daemon: RelayDaemon):
@@ -553,18 +587,26 @@ def make_http_handler(daemon: RelayDaemon):
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
+            # Browsers send Origin on cross-site POSTs; don't let other sites drive the API
+            origin = self.headers.get("Origin")
+            if origin and origin.split("://", 1)[-1] != self.headers.get("Host"):
+                self._send_json(403, {"error": "Cross-origin request refused"})
+                return
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 body = json.loads(raw.decode("utf-8")) if raw else {}
-            except json.JSONDecodeError:
+            except ValueError:
                 self._send_json(400, {"error": "Invalid JSON"})
+                return
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "Expected a JSON object"})
                 return
 
             if self.path == "/api/config":
                 try:
                     self._send_json(200, daemon.update_config(body))
-                except ValueError as exc:
+                except (TypeError, ValueError, OverflowError) as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
             if self.path == "/api/disconnect":

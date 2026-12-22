@@ -1,0 +1,132 @@
+"""Relay loop and HTTP API tests using pipes/sockets in place of real devices."""
+
+import http.server
+import json
+import os
+import socket
+import threading
+import time
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+
+from psctrl import daemon as d
+from psctrl.power import PowerConfig
+from psctrl.protocol import ControllerModel
+
+
+def _wait(cond, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class TestRelayLoop(unittest.TestCase):
+    def setUp(self):
+        self.dev, self.pad = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        ctrl = d.PhysicalController(
+            "/dev/fake", "pad", 0x054C, 0x0CE6, ControllerModel.DUALSENSE, "AA:BB:CC:DD:EE:FF", d.BUS_BLUETOOTH, b"")
+        real_open = os.open
+        self.daemon = d.RelayDaemon(PowerConfig(output_mode="xbox"), simulate=True)  # in-memory battery DB
+        self.daemon.simulate = False
+        self.xbox = mock.Mock()
+        for p in (
+            mock.patch.object(d, "discover_sony_controllers", return_value=[ctrl]),
+            mock.patch.object(d.os, "open", lambda path, *a: os.dup(self.dev.fileno()) if path == "/dev/fake" else real_open(path, *a)),
+            mock.patch.object(d, "XboxUinputDevice", self.xbox),
+            mock.patch.object(d, "read_sysfs_battery", return_value=(None, False)),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.thread = threading.Thread(target=self.daemon.run_loop, daemon=True)
+
+    def tearDown(self):
+        self.daemon.running = False
+        self.thread.join(5)
+        self.dev.close()
+        self.pad.close()
+        self.daemon.battery.close()
+
+    def _idle_report(self):
+        buf = bytearray(78)
+        buf[0] = 0x31
+        buf[2:6] = b"\x80" * 4
+        buf[9] = 0x08
+        return bytes(buf)
+
+    def test_controller_attached_long_after_start_is_not_disconnected(self):
+        self.daemon.policy.stats.last_activity_ts -= 3600
+        with mock.patch.object(d, "disconnect_bluetooth_device", return_value=(True, "ok")) as disc:
+            self.thread.start()
+            self.pad.send(self._idle_report())
+            self.assertTrue(_wait(lambda: self.daemon.policy.stats.input_packets >= 1))
+            time.sleep(0.05)
+            disc.assert_not_called()
+
+    def test_failed_idle_disconnect_is_not_retried_per_packet(self):
+        with mock.patch.object(d, "disconnect_bluetooth_device", return_value=(False, "no")) as disc:
+            self.thread.start()
+            self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+            with self.daemon.lock:
+                self.daemon.policy.stats.last_activity_ts -= 3600
+            for _ in range(20):
+                self.pad.send(self._idle_report())
+            self.assertTrue(_wait(lambda: self.daemon.policy.stats.input_packets >= 20))
+            self.assertEqual(disc.call_count, 1)
+            self.assertEqual(self.daemon.policy.stats.idle_disconnects, 0)
+
+    def test_virtual_device_failure_retries_and_loop_survives(self):
+        good = mock.Mock()
+        bad = mock.Mock()
+        bad.send_state.side_effect = OSError("boom")
+        self.xbox.side_effect = [PermissionError("denied"), bad, good]
+        with mock.patch.object(d.time, "sleep", lambda _s: None):
+            self.thread.start()
+            self.pad.send(self._idle_report())
+            deadline = time.monotonic() + 5
+            while self.xbox.call_count < 3 and time.monotonic() < deadline:
+                threading.Event().wait(0.01)
+        self.assertEqual(self.xbox.call_count, 3)
+        self.assertTrue(self.thread.is_alive())
+
+
+class TestHttpApi(unittest.TestCase):
+    def setUp(self):
+        self.daemon = d.RelayDaemon(PowerConfig(), simulate=True)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), d.make_http_handler(self.daemon))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.daemon.battery.close()
+
+    def _post(self, body, origin=None):
+        req = urllib.request.Request(self.base + "/api/config", data=json.dumps(body).encode(), method="POST")
+        if origin:
+            req.add_header("Origin", origin)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return exc.code
+
+    def test_origin_check(self):
+        self.assertEqual(self._post({"suppress_imu": True}), 200)
+        self.assertEqual(self._post({"suppress_imu": False}, origin=self.base), 200)
+        self.assertEqual(self._post({"suppress_imu": True}, origin="https://evil.example"), 403)
+        self.assertFalse(self.daemon.config.suppress_imu)
+
+    def test_bad_bodies_get_400(self):
+        self.assertEqual(self._post([1]), 400)
+        self.assertEqual(self._post({"idle_timeout_seconds": None}), 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

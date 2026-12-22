@@ -184,13 +184,13 @@ def _parse_ds4_body(body: bytes) -> UnifiedState:
     )
 
 
-def _parse_dualsense_bt_body(body: bytes) -> UnifiedState:
-    """Parse DualSense BT report 0x31 payload starting at LX byte (index 2 of raw packet)."""
+def _parse_dualsense_body(body: bytes) -> UnifiedState:
+    """Parse the DualSense payload shared by BT 0x31 and USB 0x01, starting at LX byte."""
     if len(body) < 54:
         return UnifiedState()
     lx, ly, rx, ry = body[0], body[1], body[2], body[3]
     l2_raw, r2_raw = body[4], body[5]
-    # Note: byte 6 is sequence counter in DualSense BT report 0x31
+    # Note: byte 6 is the sequence counter
     b0, b1, b2 = body[7], body[8], body[9]
     dpad_x, dpad_y = _decode_dpad(b0 & 0x0F)
 
@@ -246,9 +246,12 @@ def parse_input_report(model: ControllerModel, report: bytes) -> UnifiedState | 
     if model in (ControllerModel.DUALSENSE, ControllerModel.DUALSENSE_EDGE):
         if report_id == 0x31 and len(report) >= 78:
             # Bluetooth full report: [0x31, 0x02, LX, ...]
-            return _parse_dualsense_bt_body(report[2:])
+            return _parse_dualsense_body(report[2:])
         if report_id == 0x01 and len(report) >= 64:
-            # Simple BT or USB report fallback
+            # USB report: [0x01, LX, ...] with the same body as Bluetooth 0x31
+            return _parse_dualsense_body(report[1:])
+        if report_id == 0x01 and len(report) >= 10:
+            # Simple BT report: [0x01, LX, LY, RX, RY, buttons(3), L2, R2]
             lx, ly, rx, ry = report[1], report[2], report[3], report[4]
             b0, b1, b2 = report[5], report[6], report[7]
             dpad_x, dpad_y = _decode_dpad(b0 & 0x0F)
@@ -257,6 +260,8 @@ def parse_input_report(model: ControllerModel, report: bytes) -> UnifiedState | 
                 ly=_u8_to_axis(ly),
                 rx=_u8_to_axis(rx),
                 ry=_u8_to_axis(ry),
+                l2=report[8] / 255.0,
+                r2=report[9] / 255.0,
                 dpad_x=dpad_x,
                 dpad_y=dpad_y,
                 square=bool(b0 & 0x10),
@@ -322,21 +327,23 @@ def transform_output_report(
 
     # DualSense Bluetooth output report 0x31 (78 bytes)
     if model in (ControllerModel.DUALSENSE, ControllerModel.DUALSENSE_EDGE) and buf[0] == 0x31 and len(buf) >= 78:
-        # Report layout: [0x31, seq_tag, common_data (offset 2..)]
-        # common_data[0] = valid_flag0, common_data[1] = valid_flag1
+        # Two layouts are in use. Linux hid-playstation sends
+        # [0x31, seq << 4, 0x10, common...]; some userspace drivers send
+        # [0x31, 0x02, common...] with no separate tag byte.
+        c = 2 if buf[1] & 0x02 else 3
+        # common: +0 valid_flag0, +1 valid_flag1, +2/+3 right/left motor,
+        # +10/+21 right/left trigger mode, +44..46 lightbar RGB
         if suppress_rumble:
-            buf[5] = 0  # right motor
-            buf[6] = 0  # left motor
+            buf[c + 2] = 0
+            buf[c + 3] = 0
         if release_adaptive_triggers:
-            # Set trigger modes (right=offset 13, left=offset 24) to 0x05 (reset/off)
-            buf[2] |= 0x0C
-            buf[13] = 0x05
-            buf[24] = 0x05
-        # Lightbar RGB at offsets 47, 48, 49 (if valid_flag1 bit 2 set)
-        if buf[3] & 0x04:
-            buf[47] = int(buf[47] * scale)
-            buf[48] = int(buf[48] * scale)
-            buf[49] = int(buf[49] * scale)
+            # 0x05 = reset/off; valid_flag0 bits 2 and 3 enable the trigger fields
+            buf[c] |= 0x0C
+            buf[c + 10] = 0x05
+            buf[c + 21] = 0x05
+        if buf[c + 1] & 0x04:  # lightbar control enabled
+            for i in range(c + 44, c + 47):
+                buf[i] = int(buf[i] * scale)
         return attach_bt_crc32(0xA2, bytes(buf[:-4]))
 
     return report

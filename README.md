@@ -13,11 +13,11 @@ Includes both a **native PyQt6 desktop GUI (`psctrl-gui`)** ideal for CachyOS / 
 # 1. Install build & GUI dependencies
 sudo pacman -S python python-build python-installer python-wheel python-setuptools python-pyqt6 bluez bluez-utils
 
-# 2. Extract psctrl-linux.zip, cd into psctrl/, and build/install the package
+# 2. From a clone of this repository, build/install the package
 makepkg -si
 
 # 3. Load kernel modules & reload udev rules
-sudo modprobe uhid uinput
+sudo modprobe -a uhid uinput
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
 # 4. Ensure your user is in the 'input' group (log out & back in once)

@@ -90,7 +90,12 @@ class UhidDevice:
         self.product = product
         self.uniq = uniq
         self.fd = os.open("/dev/uhid", os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
-        self._create(name, report_descriptor, uniq, bus, vendor, product, version, country)
+        try:
+            self._create(name, report_descriptor, uniq, bus, vendor, product, version, country)
+        except OSError:
+            os.close(self.fd)
+            self.fd = -1
+            raise
 
     def _create(
         self,
@@ -183,7 +188,12 @@ class XboxUinputDevice:
 
     def __init__(self) -> None:
         self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        self._configure()
+        try:
+            self._configure()
+        except OSError:
+            os.close(self.fd)
+            self.fd = -1
+            raise
         self._last_state: dict[tuple[int, int], int] = {}
 
     def _configure(self) -> None:

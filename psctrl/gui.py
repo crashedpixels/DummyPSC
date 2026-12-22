@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import http.client
 import json
 import sys
 import urllib.error
@@ -85,12 +87,28 @@ class ApiClient:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
 
+    @staticmethod
+    @contextmanager
+    def _open(req, timeout: float):
+        """Report every transport failure as URLError.
+
+        Timeouts and dropped connections can surface as other exception types, and
+        an uncaught exception in a Qt slot aborts the whole GUI.
+        """
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                yield resp
+        except urllib.error.URLError:
+            raise
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise urllib.error.URLError(exc) from exc
+
     def get_status(self) -> dict:
-        with urllib.request.urlopen(f"{self.base_url}/api/status", timeout=2) as resp:
+        with self._open(f"{self.base_url}/api/status", timeout=2) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def get_battery(self, limit: int = 120) -> dict:
-        with urllib.request.urlopen(f"{self.base_url}/api/battery?limit={limit}", timeout=2) as resp:
+        with self._open(f"{self.base_url}/api/battery?limit={limit}", timeout=2) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def post(self, path: str, payload: dict) -> dict:
@@ -101,7 +119,8 @@ class ApiClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        # BlueZ disconnect may try two helpers with a 5s timeout each
+        with self._open(req, timeout=12) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
 

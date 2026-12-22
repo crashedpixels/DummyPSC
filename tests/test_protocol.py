@@ -50,7 +50,8 @@ class TestProtocol(unittest.TestCase):
     def test_transform_dualsense_output_report(self):
         buf = bytearray(74)
         buf[0] = 0x31
-        buf[3] = 0x04  # valid_flag1 lightbar bit
+        buf[2] = 0x10  # hid-playstation tag byte
+        buf[4] = 0x04  # valid_flag1 lightbar bit
         buf[5] = 200   # right rumble
         buf[6] = 180   # left rumble
         buf[47], buf[48], buf[49] = 200, 100, 40
@@ -68,6 +69,36 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual((out[47], out[48], out[49]), (50, 25, 10))
         self.assertEqual(out[13], 0x05)
         self.assertEqual(out[24], 0x05)
+        self.assertEqual(out[2], 0x10)  # tag untouched
+        self.assertEqual(out[3], 0x0C)  # trigger-enable bits
+
+    def test_transform_dualsense_output_without_tag_byte(self):
+        buf = bytearray(74)
+        buf[0], buf[1] = 0x31, 0x02
+        buf[3] = 0x04
+        buf[4], buf[5] = 200, 180
+        buf[46], buf[47], buf[48] = 200, 100, 40
+        out = transform_output_report(
+            ControllerModel.DUALSENSE, attach_bt_crc32(0xA2, bytes(buf)),
+            lightbar_scale=0.25, suppress_rumble=True, release_adaptive_triggers=True,
+        )
+        self.assertEqual((out[4], out[5]), (0, 0))
+        self.assertEqual((out[46], out[47], out[48]), (50, 25, 10))
+        self.assertEqual((out[2], out[12], out[23]), (0x0C, 0x05, 0x05))
+
+    def test_parse_dualsense_usb_report(self):
+        buf = bytearray(64)
+        buf[0] = 0x01
+        buf[1:5] = b"\x80" * 4
+        buf[5] = 255   # L2
+        buf[7] = 1     # sequence counter, not buttons
+        buf[8] = 0x28  # Cross + d-pad released
+        buf[53] = 0x17 # charging, level 7
+        state = parse_input_report(ControllerModel.DUALSENSE, bytes(buf))
+        self.assertTrue(state.cross)
+        self.assertFalse(state.ps)
+        self.assertEqual(state.l2, 1.0)
+        self.assertEqual((state.battery_pct, state.charging), (75, True))
 
     def test_mask_imu_zeroes_sensors(self):
         buf = bytearray(74)
@@ -101,6 +132,25 @@ class TestPowerPolicy(unittest.TestCase):
         self.assertEqual(policy.stats.output_packets_sent, 2)
         self.assertEqual(policy.stats.output_packets_deduped, 1)
         self.assertEqual(policy.stats.output_packets_throttled, 1)
+
+    def test_throttled_output_is_sent_later(self):
+        policy = PowerPolicy(PowerConfig(output_rate_limit_hz=10))
+        t0 = policy.stats.start_ts
+        self.assertTrue(policy.should_send_output(b"rumble-on", now=t0 + 1.0))
+        self.assertFalse(policy.should_send_output(b"rumble-off", now=t0 + 1.02))
+        self.assertIsNone(policy.take_pending_output(now=t0 + 1.05))
+        self.assertEqual(policy.take_pending_output(now=t0 + 1.2), b"rumble-off")
+        self.assertIsNone(policy.take_pending_output(now=t0 + 2.0))
+
+    def test_unparsed_reports_never_trigger_idle_disconnect(self):
+        policy = PowerPolicy(PowerConfig(idle_timeout_seconds=60))
+        self.assertFalse(policy.record_input(None, now=policy.stats.start_ts + 3600))
+
+    def test_attach_restarts_idle_timer(self):
+        policy = PowerPolicy(PowerConfig(idle_timeout_seconds=60))
+        policy.stats.last_activity_ts -= 3600
+        policy.on_attach()
+        self.assertFalse(policy.record_input(UnifiedState()))
 
 
 if __name__ == "__main__":

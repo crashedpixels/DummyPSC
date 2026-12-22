@@ -6,25 +6,28 @@
 KERNEL=="uhid", GROUP="input", MODE="0660", TAG+="uaccess"
 KERNEL=="uinput", GROUP="input", MODE="0660", TAG+="uaccess"
 
-# Physical Sony controllers over Bluetooth/USB (hidraw)
-# Grant psctrl read/write access via GROUP="input", MODE="0660".
-# IMPORTANT: Skip our own virtual uhid device (phys == "psctrl/uhid") so Steam
-# can still access the virtual Sony controller normally with zero double input!
+# Sony controllers over Bluetooth/USB (hidraw)
+# Matched by HID device name (bus:vendor:product.instance): Bluetooth controllers
+# have no idVendor/idProduct attributes of their own. This also matches our virtual
+# uhid device, which Steam needs to open too.
+#
+# The input rules below restrict only the physical joystick nodes; they skip our
+# virtual device (phys == "psctrl/uhid").
 
 # --- DS3 (054C:0268) ---
-KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0268", ATTRS{phys}!="psctrl/uhid", GROUP="input", MODE="0660"
+KERNEL=="hidraw*", KERNELS=="*:054C:0268.*", GROUP="input", MODE="0660"
 SUBSYSTEM=="input", ATTRS{id/vendor}=="054c", ATTRS{id/product}=="0268", ATTRS{phys}!="psctrl/uhid", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0600", GROUP="root"
 
 # --- DS4 v1 (054C:05C4), DS4 v2 (054C:09CC), DS4 Dongle (054C:0BA0) ---
-KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="05c4", ATTRS{phys}!="psctrl/uhid", GROUP="input", MODE="0660"
-KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="09cc", ATTRS{phys}!="psctrl/uhid", GROUP="input", MODE="0660"
-KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0ba0", ATTRS{phys}!="psctrl/uhid", GROUP="input", MODE="0660"
+KERNEL=="hidraw*", KERNELS=="*:054C:05C4.*", GROUP="input", MODE="0660"
+KERNEL=="hidraw*", KERNELS=="*:054C:09CC.*", GROUP="input", MODE="0660"
+KERNEL=="hidraw*", KERNELS=="*:054C:0BA0.*", GROUP="input", MODE="0660"
 SUBSYSTEM=="input", ATTRS{id/vendor}=="054c", ATTRS{id/product}=="05c4", ATTRS{phys}!="psctrl/uhid", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0600", GROUP="root"
 SUBSYSTEM=="input", ATTRS{id/vendor}=="054c", ATTRS{id/product}=="09cc", ATTRS{phys}!="psctrl/uhid", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0600", GROUP="root"
 SUBSYSTEM=="input", ATTRS{id/vendor}=="054c", ATTRS{id/product}=="0ba0", ATTRS{phys}!="psctrl/uhid", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0600", GROUP="root"
 
 # --- DualSense (054C:0CE6) & DualSense Edge (054C:0DF2) ---
-KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0ce6", ATTRS{phys}!="psctrl/uhid", GROUP="input", MODE="0660"
-KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0df2", ATTRS{phys}!="psctrl/uhid", GROUP="input", MODE="0660"
+KERNEL=="hidraw*", KERNELS=="*:054C:0CE6.*", GROUP="input", MODE="0660"
+KERNEL=="hidraw*", KERNELS=="*:054C:0DF2.*", GROUP="input", MODE="0660"
 SUBSYSTEM=="input", ATTRS{id/vendor}=="054c", ATTRS{id/product}=="0ce6", ATTRS{phys}!="psctrl/uhid", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0600", GROUP="root"
 SUBSYSTEM=="input", ATTRS{id/vendor}=="054c", ATTRS{id/product}=="0df2", ATTRS{phys}!="psctrl/uhid", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0600", GROUP="root"

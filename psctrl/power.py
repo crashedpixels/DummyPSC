@@ -109,9 +109,19 @@ class PowerPolicy:
         self.stats = TelemetryStats(last_activity_ts=now, start_ts=now)
         self._last_output_payload: bytes | None = None
         self._last_output_sent_ts: float = 0.0
+        self._pending_output: bytes | None = None
         self._rate_window_start: float = now
         self._rate_in_count: int = 0
         self._rate_out_count: int = 0
+
+    def on_attach(self) -> None:
+        """Reset per-connection state so a new controller starts with a fresh idle timer."""
+        self.stats.last_activity_ts = time.monotonic()
+        self.stats.battery_pct = None
+        self.stats.charging = False
+        self._last_output_payload = None
+        self._last_output_sent_ts = 0.0
+        self._pending_output = None
 
     def record_input(self, state: UnifiedState | None, now: float | None = None) -> bool:
         """Update activity timer and battery telemetry. Returns True if idle disconnect should fire."""
@@ -127,7 +137,8 @@ class PowerPolicy:
             if state.has_activity(self.config.stick_deadzone):
                 self.stats.last_activity_ts = ts
 
-        if not self.config.idle_disconnect_enabled:
+        # Without a parsed state (e.g. DS3) we cannot tell idle from active use
+        if state is None or not self.config.idle_disconnect_enabled:
             return False
         return (ts - self.stats.last_activity_ts) >= self.config.idle_timeout_seconds
 
@@ -160,6 +171,7 @@ class PowerPolicy:
 
         if self.config.deduplicate_output_reports and payload == self._last_output_payload:
             self.stats.output_packets_deduped += 1
+            self._pending_output = None  # device already has the newest state
             return False
 
         limit_hz = self.config.output_rate_limit_hz
@@ -167,14 +179,37 @@ class PowerPolicy:
             min_interval = 1.0 / limit_hz
             if (ts - self._last_output_sent_ts) < min_interval:
                 self.stats.output_packets_throttled += 1
+                self._pending_output = payload
                 return False
 
+        self._mark_sent(payload, ts)
+        return True
+
+    def has_pending_output(self) -> bool:
+        return self._pending_output is not None
+
+    def take_pending_output(self, now: float | None = None) -> bytes | None:
+        """Return the newest throttled report once the rate limit allows it.
+
+        Dropping it for good would lose final states such as "rumble off".
+        """
+        payload = self._pending_output
+        if payload is None:
+            return None
+        ts = time.monotonic() if now is None else now
+        limit_hz = self.config.output_rate_limit_hz
+        if limit_hz > 0 and (ts - self._last_output_sent_ts) < 1.0 / limit_hz:
+            return None
+        self._mark_sent(payload, ts)
+        return payload
+
+    def _mark_sent(self, payload: bytes, ts: float) -> None:
+        self._pending_output = None
         self._last_output_payload = payload
         self._last_output_sent_ts = ts
         self.stats.output_packets_sent += 1
         self._rate_out_count += 1
         self._roll_hz_window(ts)
-        return True
 
     def _roll_hz_window(self, ts: float) -> None:
         elapsed = ts - self._rate_window_start

@@ -206,12 +206,15 @@ class BatteryTracker:
         self._conn.close()
 
 
-def read_sysfs_battery() -> tuple[int | None, bool]:
-    """Read Sony/PlayStation controller battery level from /sys/class/power_supply/."""
+def read_sysfs_battery(mac: str = "") -> tuple[int | None, bool]:
+    """Read Sony/PlayStation controller battery level from /sys/class/power_supply/.
+
+    Prefers the entry whose name contains `mac` when several controllers are connected.
+    """
     ps_dir = Path("/sys/class/power_supply")
     if not ps_dir.exists():
         return None, False
-    for entry in sorted(ps_dir.iterdir()):
+    for entry in sorted(ps_dir.iterdir(), key=lambda e: (not mac or mac.lower() not in e.name.lower(), e.name)):
         name = entry.name.lower()
         matched = any(k in name for k in ("sony_controller_battery", "ps-controller-battery", "dualsense", "dualshock"))
         if not matched:

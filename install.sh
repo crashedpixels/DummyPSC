@@ -34,7 +34,7 @@ EOF
 done
 
 echo "==> Loading uhid/uinput kernel modules and persisting across reboots..."
-sudo modprobe uhid uinput || true
+sudo modprobe -a uhid uinput || true
 echo -e "uhid\nuinput" | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
 
 echo "==> Installing udev rules..."
