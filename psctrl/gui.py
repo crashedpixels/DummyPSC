@@ -18,11 +18,12 @@ import urllib.error
 import urllib.request
 import zlib
 
-from . import __version__
+from . import __version__, appimage
 from .daemon import load_config_file
+from .power import _host_env
 from .service import CONFIG_PATH, OwnedDaemon, stop_process
 
-from PyQt6.QtCore import QPointF, QRectF, QSocketNotifier, Qt, QTimer
+from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSocketNotifier, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -87,6 +88,11 @@ QPushButton#ModeBtn:checked {
     border-color: #3b82f6;
     color: #93c5fd;
 }
+QFrame#Banner {
+    background-color: #2d2410;
+    border: 1px solid #f59e0b;
+    border-radius: 10px;
+}
 QPushButton#Danger {
     background-color: #3b1d24;
     border-color: #ef4444;
@@ -102,11 +108,6 @@ QTextEdit {
 """
 
 
-SETUP_HINT = (
-    f"To fix it, run in a terminal:  \"{os.environ['APPIMAGE']}\" setup"
-    if os.environ.get("APPIMAGE")
-    else "To fix it, run install.sh again."
-)
 AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "psctrl-gui.desktop"
 
 
@@ -292,6 +293,74 @@ class PsctrlWindow(QMainWindow):
         self.timer.start(1000)
         self.refresh()
 
+    def _setup_banner(self) -> QFrame:
+        self.banner = QFrame()
+        self.banner.setObjectName("Banner")
+        lay = QHBoxLayout(self.banner)
+        lay.setContentsMargins(14, 10, 14, 10)
+        self.lbl_setup = QLabel()
+        self.lbl_setup.setWordWrap(True)
+        self.lbl_setup.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.btn_setup = QPushButton("Set Up")
+        self.btn_setup.clicked.connect(self._run_setup)
+        lay.addWidget(self.lbl_setup, stretch=1)
+        lay.addWidget(self.btn_setup)
+        self._setup: QProcess | None = None
+        self._check_setup()
+        return self.banner
+
+    def _check_setup(self) -> None:
+        share = appimage.share_dir() if self._daemon else None
+        self._system_ready = share is None or appimage.system_ready(share)
+        needed = not self._system_ready or (share is not None and not appimage.app_ready())
+        self.lbl_setup.setText(
+            "Add this version of psctrl to your app menu."
+            if self._system_ready
+            else "psctrl needs to be set up on this computer, or updated, to hide the real controller from Steam. "
+            "Your desktop will ask for your password."
+        )
+        self.banner.setVisible(needed)
+
+    def _run_setup(self) -> None:
+        share = appimage.share_dir()
+        if not share or self._setup:
+            return
+        env = QProcessEnvironment()
+        for key, value in {
+            **_host_env(),
+            "PSCTRL_ELEVATE": "pkexec",
+            "PSCTRL_SKIP_ROOT": "1" if self._system_ready else "",
+        }.items():
+            env.insert(key, value)
+        self.btn_setup.setEnabled(False)
+        self.lbl_setup.setText("Setting up…")
+        self._setup = QProcess(self)
+        self._setup.setProcessEnvironment(env)
+        self._setup.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._setup.finished.connect(self._setup_done)
+        self._setup.errorOccurred.connect(
+            lambda error: self._setup_done(-1) if error == QProcess.ProcessError.FailedToStart else None
+        )
+        self._setup.start("bash", [str(share / "setup.sh")])
+
+    def _setup_done(self, code: int, _status=None) -> None:
+        output = bytes(self._setup.readAll()).decode("utf-8", "replace").strip()
+        self._setup.deleteLater()
+        self._setup = None
+        self.btn_setup.setEnabled(True)
+        restart = not self._system_ready
+        self._check_setup()
+        if code == 126:  # pkexec: the password window was closed
+            self.lbl_setup.setText("Setup was cancelled. Nothing changed on the system.")
+        elif code != 0:
+            lines = [line for line in output.splitlines() if line and not line.startswith("==>")]
+            details = "\n".join(lines[-3:]) or f"exit code {code}"
+            self.lbl_setup.setText(
+                f"Setup did not finish: {details}\nYou can also run it in a terminal:  \"{os.environ.get('APPIMAGE')}\" setup"
+            )
+        elif restart:
+            self._daemon.restart()  # it hides the controller when it starts
+
     def _build_tray(self) -> None:
         self.tray = QSystemTrayIcon(app_icon(), self)
         menu = QMenu(self)
@@ -315,9 +384,9 @@ class PsctrlWindow(QMainWindow):
             if not on:
                 AUTOSTART.unlink(missing_ok=True)
                 return
-            installed = Path.home() / ".local" / "bin" / "psctrl.AppImage"  # stays put, unlike a download
-            appimage = str(installed) if installed.exists() else os.environ.get("APPIMAGE")
-            command = f'"{appimage}" gui' if os.environ.get("APPIMAGE") else f'"{shutil.which("psctrl-gui") or "psctrl-gui"}"'
+            installed = appimage.installed_app()  # stays put, unlike a download
+            path = str(installed) if installed.exists() else os.environ.get("APPIMAGE")
+            command = f'"{path}" gui' if os.environ.get("APPIMAGE") else f'"{shutil.which("psctrl-gui") or "psctrl-gui"}"'
             AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
             AUTOSTART.write_text(f"[Desktop Entry]\nType=Application\nName=psctrl\nExec={command} --tray\nIcon=psctrl\n")
         except OSError as exc:
@@ -401,6 +470,7 @@ class PsctrlWindow(QMainWindow):
         self.lbl_badge = QLabel("OFFLINE")
         hdr.addWidget(self.lbl_badge)
         outer.addLayout(hdr)
+        outer.addWidget(self._setup_banner())
 
         # Stat cards
         stats_row = QHBoxLayout()
@@ -644,7 +714,7 @@ class PsctrlWindow(QMainWindow):
             self.lbl_ctrl.setText(f"{self.lbl_ctrl.text()} · hidden from Steam (checked)")
         elif d.get("hide_error"):
             self.lbl_ctrl.setText(
-                f"{self.lbl_ctrl.text()}\nSteam can still see the real controller ({d['hide_error']}). {SETUP_HINT}"
+                f"{self.lbl_ctrl.text()}\nSteam can still see the real controller ({d['hide_error']})."
             )
         if d.get("version") != __version__:
             self.lbl_ctrl.setText(

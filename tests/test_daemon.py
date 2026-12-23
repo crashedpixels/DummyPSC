@@ -130,6 +130,19 @@ class TestRelayLoop(unittest.TestCase):
         self.assertFalse(status["physical_hidden"])
         self.assertTrue(status["hide_error"])
 
+    def test_hides_once_the_helper_gets_installed(self):
+        hider = self.daemon._hider = mock.Mock(active=False)
+        hider.acquire.side_effect = FileNotFoundError()
+        hider.installed_id.return_value = None
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.assertEqual(self.daemon.get_status()["hide_error"], "its helper is not installed")
+        hider.acquire.side_effect = None
+        hider.open.side_effect = lambda _path: os.dup(self.dev.fileno())
+        hider.installed_id.return_value = (1, 2)
+        self.assertTrue(_wait(lambda: self.daemon.get_status()["physical_hidden"] and self.daemon.active_ctrl))
+        self.assertEqual(hider.acquire.call_count, 2)
+
     def test_voltage_is_polled_and_gives_up_when_unsupported(self):
         with mock.patch.object(d, "VOLTAGE_POLL_SECONDS", 0.0), \
                 mock.patch.object(d, "read_battery_voltage", side_effect=[3800] + [None] * 9) as read:

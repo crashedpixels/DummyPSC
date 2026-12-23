@@ -225,6 +225,8 @@ class RelayDaemon:
         self._hide_error: str | None = None
         self._hiding: bool = False
         self._hide_changed: bool = False
+        self._failed_helper: tuple[int, int] | None = None
+        self._next_helper_check: float = 0.0
         self._next_hide_check: float = 0.0
         self._game_color: tuple[int, int, int] | None = None
         self._lightbar_sent: tuple[int, int, int] | None = None
@@ -533,8 +535,10 @@ class RelayDaemon:
                 active, error = True, None
                 self._next_hide_try = 0.0  # if the helper dies, hide again right away
             except FileNotFoundError:
+                self._failed_helper = None
                 error = "its helper is not installed"
             except OSError as exc:
+                self._failed_helper = self._hider.installed_id()
                 error = exc.strerror or str(exc)
             with self.lock:
                 if active:
@@ -608,7 +612,14 @@ class RelayDaemon:
     def _relay_until_stopped(self) -> None:
         next_disconnect_try = 0.0
         while self.running:
-            # Never retry in mid-game: hiding has to detach the controller first
+            # Hiding has to detach the controller first, so in mid-game only try it again
+            # if the helper was installed or updated since it failed
+            if self._hide_error and not self._hiding and time.monotonic() >= self._next_helper_check:
+                self._next_helper_check = time.monotonic() + 2.0
+                helper = self._hider.installed_id()
+                if helper and helper != self._failed_helper:
+                    self._next_hide_try = 0.0
+                    self._hide_changed = True
             if not self.active_ctrl or self._hide_changed:
                 self._hide_changed = False
                 self._update_hiding()

@@ -13,11 +13,12 @@ Download it from the [latest release](https://github.com/crashedpixels/DummyPSC/
 
 ```bash
 chmod +x psctrl-*.AppImage
-./psctrl-*.AppImage setup
+./psctrl-*.AppImage
 ```
 
-`setup` installs the udev rules, the service that hides the real controller, and the app menu entry, and asks for your sudo password.
-To update, download the new version, run `setup` again, and open the app.
+Click **Set Up** in the window. It installs the udev rules, the service that hides the real controller, and the app
+menu entry, and asks for your password. To update, download the new version and open it; the button appears again if
+something has to be updated. `./psctrl-*.AppImage setup` does the same in a terminal.
 
 With the AppImage, use `~/.local/bin/psctrl.AppImage cli` where this page says `psctrl`, and
 `~/.local/bin/psctrl.AppImage daemon` for `psctrld`. It needs x86-64 Linux with glibc 2.35 or newer. If it

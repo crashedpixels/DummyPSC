@@ -86,6 +86,7 @@ class OwnedDaemon:
         self.error: str | None = None
         self._proc: subprocess.Popen | None = None
         self._stopping = threading.Event()
+        self._restarting = False
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> None:
@@ -100,6 +101,9 @@ class OwnedDaemon:
                     self._proc.wait()
                     if self._stopping.is_set():
                         return
+                    if self._restarting:
+                        self._restarting = False
+                        continue
                     self.error = f"psctrld stopped (exit code {self._proc.returncode})"
             self._stopping.wait(RESTART_SECONDS)
 
@@ -124,6 +128,7 @@ class OwnedDaemon:
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (root, env.get("PYTHONPATH"))))
         try:
             self._proc = subprocess.Popen(command, stdin=subprocess.PIPE, env=env)
+            self.error = None
         except OSError as exc:
             self._proc = None
             self.error = f"could not start psctrld: {exc}"
@@ -136,6 +141,11 @@ class OwnedDaemon:
                 self._proc.stdin.close()
             except OSError:
                 pass
+
+    def restart(self) -> None:
+        if self._proc and self._proc.poll() is None:
+            self._restarting = True
+            self._stop_proc()
 
     def stop(self) -> None:
         self._stopping.set()

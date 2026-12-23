@@ -28,7 +28,7 @@ python3 -m PyInstaller --noconfirm --clean --onedir --name psctrl \
   "${PKG}/entry.py"
 
 install -m 755 "${PKG}/AppRun" "${APPDIR}/AppRun"
-install -m 644 "${PKG}/setup.sh" "${PKG}/psctrl.svg" "${ROOT}/LICENSE" "${ROOT}/config/71-psctrl.rules" \
+install -m 644 "${PKG}/setup.sh" "${PKG}/setup-root.sh" "${PKG}/psctrl.svg" "${ROOT}/LICENSE" "${ROOT}/config/71-psctrl.rules" \
   "${ROOT}/config/default_config.toml" "${ROOT}/config/psctrl-gui.desktop" \
   "${ROOT}/config/72-psctrl-hide.rules" "${ROOT}"/config/psctrl-hide{,.socket,.service} \
   "${APPDIR}/usr/share/psctrl/"

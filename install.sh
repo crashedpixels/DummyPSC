@@ -39,9 +39,7 @@ echo -e "uhid\nuinput" | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
 
 echo "==> Installing the helper that hides the real controller from Steam..."
 sudo install -Dm755 -o root -g root "${SCRIPT_DIR}/config/psctrl-hide" /usr/local/lib/psctrl/psctrl-hide
-sudo cp "${SCRIPT_DIR}/config/psctrl-hide.socket" /etc/systemd/system/psctrl-hide.socket
-sed 's|/usr/lib/psctrl/|/usr/local/lib/psctrl/|' "${SCRIPT_DIR}/config/psctrl-hide.service" |
-  sudo tee /etc/systemd/system/psctrl-hide.service >/dev/null
+sudo cp "${SCRIPT_DIR}/config/psctrl-hide.socket" "${SCRIPT_DIR}/config/psctrl-hide.service" /etc/systemd/system/
 
 echo "==> Installing udev rules..."
 sudo cp "${SCRIPT_DIR}/config/71-psctrl.rules" "${SCRIPT_DIR}/config/72-psctrl-hide.rules" /etc/udev/rules.d/

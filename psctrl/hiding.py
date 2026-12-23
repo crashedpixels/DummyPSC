@@ -53,6 +53,14 @@ class ControllerHider:
             raise
         self._sock = sock
 
+    def installed_id(self) -> tuple[int, int] | None:
+        """Changes when the helper's socket is set up anew."""
+        try:
+            st = os.stat(self._path)
+        except OSError:
+            return None
+        return st.st_ino, st.st_mtime_ns
+
     @property
     def active(self) -> bool:
         """Whether the helper is still there; it only ever speaks when spoken to."""
