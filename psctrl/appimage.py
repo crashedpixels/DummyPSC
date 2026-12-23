@@ -27,6 +27,7 @@ def share_dir() -> Path | None:
 
 
 def _same(a: Path, b: Path) -> bool:
+    filecmp.clear_cache()  # it goes by size and time, which can match for different files
     try:
         return filecmp.cmp(a, b, shallow=False)
     except OSError:
