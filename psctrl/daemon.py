@@ -15,13 +15,14 @@ import re
 import select
 import signal
 import struct
+import sys
 import threading
 import time
 import tomllib
 
 from . import __version__
 from .battery import BatteryTracker, read_sysfs_battery
-from .hiding import ControllerHider
+from .hiding import ControllerHider, other_holders, reachable_nodes
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
     ControllerModel,
@@ -179,7 +180,8 @@ def load_config_file(path: Path | None) -> tuple[PowerConfig, str, int]:
 def save_settings(path: Path, values: dict[str, str | bool]) -> None:
     """Set keys of the TOML config in place, keeping the user's comments and order."""
     path = path.resolve()
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    path.parent.mkdir(parents=True, exist_ok=True)
     for key, value in values.items():
         line = f"{key} = {json.dumps(value)}"
         text, found = re.subn(rf"(?m)^[ \t]*{key}[ \t]*=.*$", line, text, count=1)
@@ -223,6 +225,7 @@ class RelayDaemon:
         self._hide_error: str | None = None
         self._hiding: bool = False
         self._hide_changed: bool = False
+        self._next_hide_check: float = 0.0
         self._game_color: tuple[int, int, int] | None = None
         self._lightbar_sent: tuple[int, int, int] | None = None
         self._lightbar_resend: list[float] = []
@@ -258,7 +261,7 @@ class RelayDaemon:
                 "simulate": self.simulate,
                 "controller": ctrl,
                 "active_mode": self._active_mode,
-                "physical_hidden": self._hiding,
+                "physical_hidden": self._hiding and not self._hide_error,
                 "hide_error": self._hide_error,
                 "config": self.config.to_dict(),
                 "battery_tracking": self._battery_summary_locked(),
@@ -529,13 +532,15 @@ class RelayDaemon:
                 self._hider.acquire()
                 active, error = True, None
                 self._next_hide_try = 0.0  # if the helper dies, hide again right away
+            except FileNotFoundError:
+                error = "its helper is not installed"
             except OSError as exc:
-                error = str(exc)
+                error = exc.strerror or str(exc)
             with self.lock:
                 if active:
                     self.log("info", "Real controller is hidden from Steam and other programs")
                 elif error != self._hide_error:
-                    self.log("warn", f"Steam can still see the real controller ({error}). Run setup or install.sh to fix")
+                    self.log("warn", f"Steam can still see the real controller: {error}")
                 self._hide_error = error
         elif not wanted and (active or self._hide_error):
             with self.lock:
@@ -546,6 +551,22 @@ class RelayDaemon:
             self._hider.release()
             active = False
         self._hiding = active
+
+    def _check_hidden(self) -> None:
+        """Find out whether hiding really worked, instead of assuming it."""
+        ctrl = self.active_ctrl
+        if not ctrl or not self._hiding or self.simulate:
+            return
+        problems = []
+        if nodes := reachable_nodes(ctrl.hidraw_path):
+            problems.append(f"{', '.join(nodes)} can still be opened")
+        if names := other_holders(ctrl.hidraw_path):
+            problems.append(f"{', '.join(names)} still has it open")
+        error = "; ".join(problems) or None
+        with self.lock:
+            if error and error != self._hide_error:
+                self.log("warn", f"Steam can still see the real controller: {error}")
+            self._hide_error = error
 
     def _update_lightbar_locked(self) -> None:
         """Send the lightbar color when it should change without the game asking for it.
@@ -605,6 +626,7 @@ class RelayDaemon:
                             self._phys_fd = fd
                             self._last_sysfs_poll = 0.0
                             self.policy.on_attach()
+                            self._next_hide_check = time.monotonic() + 2.0
                             # The kernel driver sets its own color while it starts up
                             self._lightbar_resend = [time.monotonic() + s for s in (1.0, 3.0)]
                             self._open_virtual_locked(ctrl)
@@ -714,6 +736,9 @@ class RelayDaemon:
                 self._update_lightbar_locked()
 
             now_mono = time.monotonic()
+            if now_mono >= self._next_hide_check:
+                self._next_hide_check = now_mono + 30.0
+                self._check_hidden()
             # Only fall back to sysfs when input reports carry no battery level: the
             # two sources round differently and would alternate in the history.
             ctrl = self.active_ctrl
@@ -826,6 +851,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=None, help="Bind host for web monitor & API")
     parser.add_argument("--port", type=int, default=None, help="Bind port for web monitor & API")
     parser.add_argument("--simulate", action="store_true", help="Run with a simulated DualSense controller")
+    parser.add_argument("--stop-with-stdin", action="store_true", help="Stop when standard input closes (used by the GUI)")
     args = parser.parse_args(argv)
 
     cfg, host, port = load_config_file(args.config)
@@ -846,6 +872,13 @@ def main(argv: list[str] | None = None) -> int:
 
     worker = threading.Thread(target=daemon.run_loop, daemon=True)
     worker.start()
+
+    if args.stop_with_stdin:
+        def _wait_for_eof() -> None:
+            sys.stdin.buffer.read()
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        threading.Thread(target=_wait_for_eof, daemon=True).start()
 
     print(f"psctrld web monitor running at http://{host}:{port}")
     try:

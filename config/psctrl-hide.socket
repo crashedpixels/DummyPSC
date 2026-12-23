@@ -3,8 +3,8 @@ Description=psctrl controller hiding (socket)
 
 [Socket]
 ListenSequentialPacket=/run/psctrl-hide.sock
-SocketGroup=input
-SocketMode=0660
+# psctrl-hide checks who connects
+SocketMode=0666
 
 [Install]
 WantedBy=sockets.target

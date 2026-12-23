@@ -8,13 +8,19 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import socket
+import struct
 import sys
+import time
 import urllib.error
 import urllib.request
 import zlib
 
 from . import __version__
+from .daemon import load_config_file
+from .service import CONFIG_PATH, OwnedDaemon, stop_process
 
 from PyQt6.QtCore import QPointF, QRectF, QSocketNotifier, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -97,10 +103,11 @@ QTextEdit {
 
 
 SETUP_HINT = (
-    f"To install or update it, run in a terminal:  \"{os.environ['APPIMAGE']}\" setup"
+    f"To fix it, run in a terminal:  \"{os.environ['APPIMAGE']}\" setup"
     if os.environ.get("APPIMAGE")
-    else "Check it with:  systemctl --user status psctrl.service"
+    else "To fix it, run install.sh again."
 )
+AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "psctrl-gui.desktop"
 
 
 class ApiClient:
@@ -219,15 +226,20 @@ class SingleInstance:
         self._notifier: QSocketNotifier | None = None
 
     def show_running(self) -> bool:
+        """Bring up the running window. An app of another version is closed instead."""
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
             s.settimeout(5.0)  # the window may be waiting for the daemon
             try:
                 s.connect(str(self._path))
                 # Wayland only lets us take focus with the token our launcher was given
                 s.send(b"show " + os.environ.get("XDG_ACTIVATION_TOKEN", "").encode())
-                return s.recv(8) == b"ok"
+                same = s.recv(64).decode("utf-8", "replace") == f"ok {__version__}"
+                pid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
             except OSError:
                 return False
+        if not same:
+            stop_process(pid, timeout=10.0)
+        return same
 
     def listen(self, on_show) -> None:
         try:
@@ -245,7 +257,7 @@ class SingleInstance:
                 with conn:
                     conn.settimeout(1.0)
                     token = conn.recv(512).decode("utf-8", "replace").removeprefix("show").strip()
-                    conn.send(b"ok")
+                    conn.send(f"ok {__version__}".encode())
             except OSError:
                 return
             if token:
@@ -262,8 +274,10 @@ class SingleInstance:
 
 
 class PsctrlWindow(QMainWindow):
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, daemon: OwnedDaemon | None = None) -> None:
         super().__init__()
+        self._daemon = daemon
+        self._started = time.monotonic()
         self.api = ApiClient(base_url)
         self._syncing = False
         self._color = "#0000ff"  # what ticking the box starts with
@@ -286,10 +300,28 @@ class PsctrlWindow(QMainWindow):
         self.act_battery.setEnabled(False)
         menu.addSeparator()
         menu.addAction("Disconnect Controller", self._disconnect_now)
+        if self._daemon:
+            act = menu.addAction("Start at Login")
+            act.setCheckable(True)
+            act.setChecked(AUTOSTART.exists())
+            act.toggled.connect(self._set_autostart)
         menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._tray_clicked)
         self.tray.show()
+
+    def _set_autostart(self, on: bool) -> None:
+        try:
+            if not on:
+                AUTOSTART.unlink(missing_ok=True)
+                return
+            installed = Path.home() / ".local" / "bin" / "psctrl.AppImage"  # stays put, unlike a download
+            appimage = str(installed) if installed.exists() else os.environ.get("APPIMAGE")
+            command = f'"{appimage}" gui' if os.environ.get("APPIMAGE") else f'"{shutil.which("psctrl-gui") or "psctrl-gui"}"'
+            AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
+            AUTOSTART.write_text(f"[Desktop Entry]\nType=Application\nName=psctrl\nExec={command} --tray\nIcon=psctrl\n")
+        except OSError as exc:
+            self.lbl_ctrl.setText(f"Could not change the login setting: {exc}")
 
     def _tray_clicked(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason != QSystemTrayIcon.ActivationReason.Trigger:
@@ -324,7 +356,7 @@ class PsctrlWindow(QMainWindow):
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:  # noqa: N802
-        self.timer_interval(10000)  # only the tray's battery level is visible
+        self.timer_interval(5000)  # only the tray's battery level is visible
         super().hideEvent(event)
 
     def timer_interval(self, ms: int) -> None:
@@ -573,7 +605,12 @@ class PsctrlWindow(QMainWindow):
         except urllib.error.URLError as exc:
             self.lbl_badge.setText("DAEMON OFFLINE")
             self._show_battery_in_tray(None)
-            self.lbl_ctrl.setText(f"Cannot reach psctrld at {self.api.base_url} ({exc.reason})\n{SETUP_HINT}")
+            if self._daemon and time.monotonic() - self._started < 20 and not self._daemon.error:
+                self.lbl_badge.setText("STARTING")
+                self.lbl_ctrl.setText("Starting the controller service…")
+            else:
+                reason = self._daemon.error if self._daemon and self._daemon.error else exc.reason
+                self.lbl_ctrl.setText(f"Cannot reach psctrld at {self.api.base_url} ({reason})")
             return
 
         # An exception in a Qt slot, or here on startup, closes the app without a word
@@ -581,7 +618,7 @@ class PsctrlWindow(QMainWindow):
             self._show_status(d)
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             self.lbl_badge.setText("INCOMPATIBLE DAEMON")
-            self.lbl_ctrl.setText(f"Unexpected answer from psctrld ({exc!r})\n{SETUP_HINT}")
+            self.lbl_ctrl.setText(f"Unexpected answer from psctrld ({exc!r})")
 
     def _show_battery_in_tray(self, telemetry: dict | None) -> None:
         pct = telemetry["battery_pct"] if telemetry else None
@@ -604,7 +641,7 @@ class PsctrlWindow(QMainWindow):
             else "No Sony controller connected"
         )
         if d.get("physical_hidden"):
-            self.lbl_ctrl.setText(f"{self.lbl_ctrl.text()} · hidden from Steam")
+            self.lbl_ctrl.setText(f"{self.lbl_ctrl.text()} · hidden from Steam (checked)")
         elif d.get("hide_error"):
             self.lbl_ctrl.setText(
                 f"{self.lbl_ctrl.text()}\nSteam can still see the real controller ({d['hide_error']}). {SETUP_HINT}"
@@ -612,7 +649,7 @@ class PsctrlWindow(QMainWindow):
         if d.get("version") != __version__:
             self.lbl_ctrl.setText(
                 f"{self.lbl_ctrl.text()}\nThe background service is a different version "
-                f"({d.get('version', 'older')}, this app is {__version__}). {SETUP_HINT}"
+                f"({d.get('version', 'older')}, this app is {__version__})."
             )
         self._show_battery_in_tray(t if c else {"battery_pct": None})
         self.val_bat.setText(f"{t['battery_pct']}%" if t["battery_pct"] is not None else "—")
@@ -667,12 +704,14 @@ class PsctrlWindow(QMainWindow):
             self.lbl_bat_track.setText(f"Drain: {drain} · Est: {eta} · Drop: {s['session_drop_pct']}% · {s['samples']} pts{power}")
             self.bat_chart.set_history(b["history"])
         except urllib.error.URLError as exc:
-            self.lbl_bat_track.setText(f"Battery API unavailable ({exc.reason}) — restart psctrl.service")
+            self.lbl_bat_track.setText(f"Battery API unavailable ({exc.reason})")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="psctrl-gui", description="Native desktop GUI for psctrld")
-    parser.add_argument("--url", default="http://127.0.0.1:8741", help="psctrld HTTP API URL")
+    parser = argparse.ArgumentParser(prog="psctrl-gui", description="Desktop app for psctrl. Runs psctrld while it is open.")
+    parser.add_argument("--url", help="Only show a psctrld that runs elsewhere, e.g. http://127.0.0.1:8741")
+    parser.add_argument("--simulate", action="store_true", help="Try it without a controller")
+    parser.add_argument("--tray", action="store_true", help="Start in the system tray")
     args = parser.parse_args(argv)
 
     app = QApplication(sys.argv)
@@ -680,18 +719,38 @@ def main(argv: list[str] | None = None) -> int:
     app.setDesktopFileName("psctrl-gui")
     app.setStyleSheet(DARK_QSS)
     app.setQuitOnLastWindowClosed(False)  # closing hides to the tray; see closeEvent
-    instance = SingleInstance("psctrl-gui" + ("" if args.url == parser.get_default("url") else f"-{zlib.crc32(args.url.encode()):x}"))
+    instance = SingleInstance("psctrl-gui" + (f"-{zlib.crc32(args.url.encode()):x}" if args.url else ""))
     if instance.show_running():
         return 0
+
+    daemon = None
+    url = args.url
+    if not url:
+        port = 8741
+        try:
+            port = load_config_file(CONFIG_PATH)[2]
+        except (OSError, ValueError, TypeError):
+            pass  # psctrld reports what is wrong with the file
+        url = f"http://127.0.0.1:{port}"
+        daemon = OwnedDaemon(port, simulate=args.simulate)
+        daemon.start()
+
     app.setWindowIcon(app_icon())
-    win = PsctrlWindow(args.url)
+    win = PsctrlWindow(url, daemon)
     # Do not hold up logging out
     app.commitDataRequest.connect(lambda _session: setattr(win, "_quitting", True))
     instance.listen(win.show_window)
-    win.show()
+    # So that the controller is handed back when we are told to stop, too. Python only
+    # runs signal handlers between bytecodes; the window's timer gives it the chance.
+    signal.signal(signal.SIGTERM, lambda *_: win.quit())
+    signal.signal(signal.SIGINT, lambda *_: win.quit())
+    if not args.tray or not QSystemTrayIcon.isSystemTrayAvailable():
+        win.show()
     try:
         return app.exec()
     finally:
+        if daemon:
+            daemon.stop()
         instance.close()
 
 
