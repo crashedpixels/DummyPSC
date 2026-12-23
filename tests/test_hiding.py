@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -34,6 +35,8 @@ class TestHiding(unittest.TestCase):
         self.h.HID_DEVICES = self.root / "devices"
         self.h.HIDRAW = self.root / "hidraw"
         self.h.GRACE_SECONDS = 0.2
+        self.h.SEAT = self.root / "seat0"  # we are logged in at the screen
+        self.h.SEAT.write_text(f"ACTIVE=1\nACTIVE_UID={os.getuid()}\n")
         self.h.subprocess = mock.Mock()
         self.h.print = lambda *a, **k: None
         self.driver = self.root / "driver"
@@ -101,6 +104,20 @@ class TestHiding(unittest.TestCase):
             hider.release()
             self.thread.join(5)
             self.assertEqual(rereg.call_count, 2)
+
+    def test_who_may_connect(self):
+        client = mock.Mock()
+        client.getsockopt.return_value = struct.pack("3i", 1, 4242, 4242)
+        self.assertFalse(self.h.is_allowed(client))
+        self.h.SEAT.write_text("ACTIVE_UID=42424\n")
+        self.assertFalse(self.h.is_allowed(client))
+        self.h.SEAT.write_text("ACTIVE_UID=4242\n")
+        self.assertTrue(self.h.is_allowed(client))
+        self.h.SEAT.unlink()
+        self.assertFalse(self.h.is_allowed(client))
+        with mock.patch.object(self.h.pwd, "getpwuid", return_value=mock.Mock(pw_name="me")), \
+                mock.patch.object(self.h.grp, "getgrnam", return_value=mock.Mock(gr_mem=["me"])):
+            self.assertTrue(self.h.is_allowed(client))
 
     def test_missing_helper(self):
         hider = ControllerHider(str(self.root / "missing"))

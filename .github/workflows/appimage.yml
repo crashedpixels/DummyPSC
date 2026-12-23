@@ -3,7 +3,7 @@ name: AppImage
 # Pushing a version tag (v1.2.3) publishes a release. Other runs only build and test.
 on:
   push:
-    branches: [main, "claude/appimage-**"]
+    branches: [main, "claude/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

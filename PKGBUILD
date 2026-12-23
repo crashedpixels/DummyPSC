@@ -1,6 +1,6 @@
 # Maintainer: Local CachyOS/Arch User
 pkgname=psctrl
-pkgver=0.3.0
+pkgver=0.3.2
 pkgrel=1
 pkgdesc="PlayStation controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and PyQt6 GUI"
 arch=('any')
