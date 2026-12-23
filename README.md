@@ -112,6 +112,10 @@ To stop voltage requests: `psctrl set read_battery_voltage off`. Changes made wi
 daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them. Only the lightbar color and hiding the
 real controller are saved there for you.
 
+## DummyDeck
+
+[DummyDeck](https://github.com/crashedpixels/DummyDeck) can show the battery level and control the lightbar, rumble, output mode and more from your phone through the daemon's local API. Turn on **DummyPSC** in its Integrations.
+
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, `systemd` user unit, and `.desktop` launcher.
