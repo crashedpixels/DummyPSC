@@ -14,8 +14,9 @@ import urllib.error
 import urllib.request
 
 from psctrl import daemon as d
+from psctrl.combos import ComboWatcher
 from psctrl.power import PowerConfig
-from psctrl.protocol import ControllerModel, output_report_color
+from psctrl.protocol import ControllerModel, UnifiedState, output_report_color
 
 
 def _wait(cond, timeout=5.0):
@@ -197,6 +198,38 @@ class TestSaveSettings(unittest.TestCase):
             self.assertEqual(d.load_config_file(path)[0].lightbar_color, "")
 
 
+class TestCombos(unittest.TestCase):
+    def setUp(self):
+        self.watcher = ComboWatcher()
+
+    def press(self, **buttons):
+        self.watcher.update(UnifiedState(**buttons))
+
+    def seen(self):
+        return self.watcher.wait(0, 0)["combos"]
+
+    def test_only_combinations_and_mute_are_reported(self):
+        self.press(triangle=True)
+        self.press(ps=True)
+        self.assertEqual(self.seen(), [])
+        self.press(ps=True, triangle=True)
+        self.press(ps=True, triangle=True)  # still held: once is enough
+        self.press(ps=True)
+        self.press(ps=True, dpad_y=-1)
+        self.press()
+        self.press(mute=True)
+        self.assertEqual(self.seen(), ["ps+triangle", "ps+up", "mute"])
+
+    def test_waiting_ends_when_one_is_pressed(self):
+        self.assertEqual(self.watcher.wait(None, 5), {"seq": 0, "combos": []})
+        self.assertEqual(self.watcher.wait(99, 5)["seq"], 0)  # the number is from before a restart
+        self.press(share=True)
+        threading.Timer(0.1, lambda: self.press(share=True, cross=True)).start()
+        start = time.monotonic()
+        self.assertEqual(self.watcher.wait(0, 5), {"seq": 1, "combos": ["share+cross"]})
+        self.assertLess(time.monotonic() - start, 1)
+
+
 class TestHttpApi(unittest.TestCase):
     def setUp(self):
         self.daemon = d.RelayDaemon(PowerConfig(), simulate=True)
@@ -208,6 +241,12 @@ class TestHttpApi(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.daemon.battery.close()
+
+    def test_combos(self):
+        self.daemon.combos.update(UnifiedState(ps=True))
+        self.daemon.combos.update(UnifiedState(ps=True, circle=True))
+        with urllib.request.urlopen(self.base + "/api/combos?after=0") as resp:
+            self.assertEqual(json.load(resp), {"seq": 1, "combos": ["ps+circle"]})
 
     def _post(self, body, origin=None):
         req = urllib.request.Request(self.base + "/api/config", data=json.dumps(body).encode(), method="POST")

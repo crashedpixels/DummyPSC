@@ -22,6 +22,7 @@ import tomllib
 
 from . import __version__
 from .battery import BatteryTracker, read_sysfs_battery
+from .combos import ComboWatcher
 from .hiding import ControllerHider, other_holders, reachable_nodes
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
@@ -50,6 +51,7 @@ VOLTAGE_MAX_FAILURES = 3
 HIDE_RETRY_SECONDS = 30.0
 
 # Changes to these are written to the config file; the rest last until a restart
+COMBO_WAIT_SECONDS = 25.0
 SAVED_SETTINGS = {"lightbar_color", "hide_physical_controller"}
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
@@ -204,6 +206,7 @@ class RelayDaemon:
         self.config_path = config_path
         self.policy = PowerPolicy(config)
         self.battery = BatteryTracker(db_path=":memory:" if simulate else Path.home() / ".local" / "share" / "psctrl" / "battery.db")
+        self.combos = ComboWatcher()
         self.simulate = simulate
         self.running = True
         self.logs: deque[dict] = deque(maxlen=60)
@@ -645,6 +648,7 @@ class RelayDaemon:
                             self._phys_fd = fd
                             self._last_sysfs_poll = 0.0
                             self.policy.on_attach()
+                            self.combos.reset()
                             self._next_hide_check = time.monotonic() + 2.0
                             # The kernel driver sets its own color while it starts up
                             self._lightbar_resend = [time.monotonic() + s for s in (1.0, 3.0)]
@@ -686,6 +690,7 @@ class RelayDaemon:
                     if raw and self.active_ctrl:
                         state = parse_input_report(self.active_ctrl.model, raw)
                         idle_fired = self.policy.record_input(state)
+                        self.combos.update(state)
                         self._last_state = state
                         if state is not None and state.battery_pct is not None:
                             self.battery.record(
@@ -815,6 +820,11 @@ def make_http_handler(daemon: RelayDaemon):
                 return
             if self.path == "/api/status":
                 self._send_json(200, daemon.get_status())
+                return
+            if self.path.split("?", 1)[0] == "/api/combos":
+                # Answers when a combination is pressed, so there's no delay and no polling
+                after = self.path.partition("after=")[2].split("&", 1)[0]
+                self._send_json(200, daemon.combos.wait(int(after) if after.isdigit() else None, COMBO_WAIT_SECONDS))
                 return
             if self.path.startswith("/api/battery"):
                 limit = 120

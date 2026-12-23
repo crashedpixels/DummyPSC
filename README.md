@@ -112,13 +112,16 @@ real controller are saved there for you.
 
 ## DummyDeck
 
-[DummyDeck](https://github.com/crashedpixels/DummyDeck) can show the battery level and control the lightbar, rumble, output mode and more from your phone through the daemon's local API. Turn on **DummyPSC** in its Integrations.
+[DummyDeck](https://github.com/crashedpixels/DummyDeck) can show the battery level and control the lightbar, rumble, output mode and more from your phone through the daemon's local API. Turn on **DummyPSC** in its Integrations. Button combinations such as PS + Triangle can press its pads too; the game still sees those buttons.
+
+[DummyLauncher](https://github.com/crashedpixels/DummyLauncher) can switch the controller to Sony or Xbox mode and set a lightbar color for each game, and puts your settings back afterwards.
 
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, and `.desktop` launcher.
 - `psctrl/gui.py` — Native PyQt6 desktop GUI (`psctrl-gui`) with live telemetry cards, Sony/Xbox switcher, sliders/toggles, and event log.
 - `psctrl/web/index.html` — Lightweight browser monitor served by `psctrld`.
+- `psctrl/combos.py` — Button combinations for other apps (`GET /api/combos`).
 - `psctrl/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
 - `psctrl/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
 - `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
