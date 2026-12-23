@@ -201,7 +201,7 @@ class RelayDaemon:
         self.config = config
         self.config_path = config_path
         self.policy = PowerPolicy(config)
-        self.battery = BatteryTracker(db_path=":memory:" if simulate else None or (Path.home() / ".local" / "share" / "psctrl" / "battery.db"))
+        self.battery = BatteryTracker(db_path=":memory:" if simulate else Path.home() / ".local" / "share" / "psctrl" / "battery.db")
         self.simulate = simulate
         self.running = True
         self.logs: deque[dict] = deque(maxlen=60)
