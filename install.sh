@@ -39,39 +39,23 @@ echo -e "uhid\nuinput" | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
 
 echo "==> Installing the helper that hides the real controller from Steam..."
 sudo install -Dm755 -o root -g root "${SCRIPT_DIR}/config/psctrl-hide" /usr/local/lib/psctrl/psctrl-hide
-sudo cp "${SCRIPT_DIR}/config/psctrl-hide.socket" /etc/systemd/system/psctrl-hide.socket
-sed 's|/usr/lib/psctrl/|/usr/local/lib/psctrl/|' "${SCRIPT_DIR}/config/psctrl-hide.service" |
-  sudo tee /etc/systemd/system/psctrl-hide.service >/dev/null
+sudo cp "${SCRIPT_DIR}/config/psctrl-hide.socket" "${SCRIPT_DIR}/config/psctrl-hide.service" /etc/systemd/system/
 
 echo "==> Installing udev rules..."
-sudo cp "${SCRIPT_DIR}/config/99-psctrl.rules" "${SCRIPT_DIR}/config/72-psctrl-hide.rules" /etc/udev/rules.d/
+sudo cp "${SCRIPT_DIR}/config/71-psctrl.rules" "${SCRIPT_DIR}/config/72-psctrl-hide.rules" /etc/udev/rules.d/
+sudo rm -f /etc/udev/rules.d/99-psctrl.rules  # its old name
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 
 echo "==> Adding ${USER} to the 'input' group..."
 sudo usermod -aG input "${USER}"
 
-echo "==> Installing user config, systemd service, and app drawer launcher..."
-mkdir -p "${HOME}/.config/psctrl" "${HOME}/.config/systemd/user" "${HOME}/.local/share/applications"
+echo "==> Installing user config and app drawer launcher..."
+mkdir -p "${HOME}/.config/psctrl" "${HOME}/.local/share/applications"
 
 if [[ ! -f "${HOME}/.config/psctrl/config.toml" ]]; then
   cp "${SCRIPT_DIR}/config/default_config.toml" "${HOME}/.config/psctrl/config.toml"
 fi
-
-cat > "${HOME}/.config/systemd/user/psctrl.service" <<EOF
-[Unit]
-Description=psctrl PlayStation Controller Power Manager & Relay Daemon
-After=bluetooth.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/psctrld --config %h/.config/psctrl/config.toml
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-EOF
 
 cat > "${HOME}/.local/share/applications/psctrl-gui.desktop" <<EOF
 [Desktop Entry]
@@ -93,10 +77,11 @@ sudo systemctl enable psctrl-hide.socket
 sudo systemctl stop psctrl-hide.service 2>/dev/null || true  # an update's old helper
 sudo systemctl restart psctrl-hide.socket
 
-systemctl --user daemon-reload
-systemctl --user enable psctrl.service
-systemctl --user restart psctrl.service
+# Up to 0.2.0 psctrl ran as a service; now the app starts and stops it
+systemctl --user disable --now psctrl.service 2>/dev/null || true
+rm -f "${HOME}/.config/systemd/user/psctrl.service"
+systemctl --user daemon-reload || true
 
 echo ""
-echo "Done! 'psctrl Controller Monitor' is now in your app drawer (Games/Utilities)."
-echo "If this is your first time joining the 'input' group, log out and back in once so permissions apply."
+echo "Done! Open 'psctrl Controller Monitor' from your app drawer (Games/Utilities)."
+echo "The controller goes through psctrl while it is open or in the tray."

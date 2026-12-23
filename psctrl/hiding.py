@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import re
 import select
 import socket
 
 SOCKET_PATH = "/run/psctrl-hide.sock"
+
+
+def reachable_nodes(hidraw_path: str) -> list[str]:
+    """Device nodes of a controller that this user, and so Steam, can still open."""
+    device = Path("/sys/class/hidraw", os.path.basename(hidraw_path), "device")
+    nodes = [Path("/dev", p.name) for p in device.glob("hidraw/hidraw*")]
+    nodes += [Path("/dev/input", p.name) for p in device.glob("input/input*/*") if re.fullmatch(r"(event|js)\d+", p.name)]
+    return sorted(str(n) for n in nodes if os.access(n, os.R_OK))
+
+
+def other_holders(hidraw_path: str) -> list[str]:
+    """This user's other programs that have the controller open."""
+    names = set()
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        try:
+            if os.readlink(fd) == hidraw_path and int(fd.parts[2]) != os.getpid():
+                names.add(Path("/proc", fd.parts[2], "comm").read_text().strip())
+        except OSError:
+            continue
+    return sorted(names)
 
 
 class ControllerHider:
@@ -25,11 +47,19 @@ class ControllerHider:
             sock.settimeout(20.0)  # re-registering a Bluetooth controller takes a while
             sock.connect(self._path)
             if sock.recv(64) != b"ready":
-                raise OSError("the helper stopped")
+                raise OSError("the helper refused or stopped")
         except OSError:
             sock.close()
             raise
         self._sock = sock
+
+    def installed_id(self) -> tuple[int, int] | None:
+        """Changes when the helper's socket is set up anew."""
+        try:
+            st = os.stat(self._path)
+        except OSError:
+            return None
+        return st.st_ino, st.st_mtime_ns
 
     @property
     def active(self) -> bool:

@@ -1,6 +1,6 @@
 # Maintainer: Local CachyOS/Arch User
 pkgname=psctrl
-pkgver=0.2.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="PlayStation controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and PyQt6 GUI"
 arch=('any')
@@ -22,12 +22,12 @@ build() {
 package() {
     cd "${startdir}"
     python -m installer --destdir="$pkgdir" dist/*.whl
-    install -Dm644 config/99-psctrl.rules "$pkgdir/usr/lib/udev/rules.d/99-psctrl.rules"
+    install -Dm644 config/71-psctrl.rules "$pkgdir/usr/lib/udev/rules.d/71-psctrl.rules"
     install -Dm644 config/72-psctrl-hide.rules "$pkgdir/usr/lib/udev/rules.d/72-psctrl-hide.rules"
     install -Dm755 config/psctrl-hide "$pkgdir/usr/lib/psctrl/psctrl-hide"
     install -Dm644 config/psctrl-hide.socket "$pkgdir/usr/lib/systemd/system/psctrl-hide.socket"
     install -Dm644 config/psctrl-hide.service "$pkgdir/usr/lib/systemd/system/psctrl-hide.service"
-    install -Dm644 config/psctrl.service "$pkgdir/usr/lib/systemd/user/psctrl.service"
+    sed -i 's|/usr/local/lib/|/usr/lib/|' "$pkgdir/usr/lib/systemd/system/psctrl-hide.service"
     install -Dm644 config/psctrl-gui.desktop "$pkgdir/usr/share/applications/psctrl-gui.desktop"
     install -Dm644 config/default_config.toml "$pkgdir/etc/psctrl/config.toml"
 }

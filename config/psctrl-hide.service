@@ -3,8 +3,8 @@ Description=Hide the real PlayStation controller while psctrl uses it
 Requires=psctrl-hide.socket
 
 [Service]
-ExecStart=/usr/lib/psctrl/psctrl-hide
-ExecStopPost=/usr/lib/psctrl/psctrl-hide --restore
+ExecStart=/usr/local/lib/psctrl/psctrl-hide
+ExecStopPost=/usr/local/lib/psctrl/psctrl-hide --restore
 RuntimeDirectory=psctrl
 NoNewPrivileges=yes
 ProtectSystem=strict

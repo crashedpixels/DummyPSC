@@ -1,72 +1,63 @@
 #!/usr/bin/env bash
-# Run as "psctrl.AppImage setup". An AppImage cannot carry udev rules or services, so
-# this installs them on the host, and the AppImage itself at a path the service can use.
+# Run as "psctrl.AppImage setup", or by the app's Set Up button. An AppImage cannot carry
+# udev rules or a root service, so this installs them on the host, and the AppImage itself
+# where the app menu finds it.
+#
+# PSCTRL_ELEVATE     how to become root: sudo (default), or pkexec for a password window
+# PSCTRL_SKIP_ROOT   set to 1 if the system files are already up to date
 set -euo pipefail
 
 SHARE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${HOME}/.local/bin/psctrl.AppImage"
+ELEVATE="${PSCTRL_ELEVATE:-sudo}"
 
 if [[ "${EUID}" -eq 0 ]]; then
-  echo "Run this as your normal user (it asks for sudo when needed)." >&2
+  echo "Run this as your normal user (it asks for your password when needed)." >&2
   exit 1
 fi
 if [[ -z "${APPIMAGE:-}" ]]; then
   echo "Run this through the AppImage: ./psctrl-*.AppImage setup" >&2
   exit 1
 fi
+if [[ "${PSCTRL_SKIP_ROOT:-}" != 1 ]] && ! command -v "${ELEVATE}" >/dev/null; then
+  echo "${ELEVATE} is not installed. Run this in a terminal instead: \"${APPIMAGE}\" setup" >&2
+  exit 1
+fi
+
+if [[ "${PSCTRL_SKIP_ROOT:-}" != 1 ]]; then
+  echo "==> Setting up the system (needs your password)..."
+  # Through a pipe: root cannot read files inside a FUSE-mounted AppImage
+  # shellcheck disable=SC2016  # for the root shell to expand
+  tar -C "${SHARE}" -c setup-root.sh 71-psctrl.rules 72-psctrl-hide.rules \
+    psctrl-hide psctrl-hide.socket psctrl-hide.service |
+    "${ELEVATE}" /bin/sh -c 'set -e; d=$(mktemp -d); trap "rm -r \"$d\"" EXIT; tar -x -C "$d"; sh "$d/setup-root.sh" "$1"' \
+      psctrl-setup "$(id -un)"
+fi
 
 echo "==> Installing the AppImage to ${TARGET}..."
-mkdir -p "${HOME}/.local/bin" "${HOME}/.config/psctrl" "${HOME}/.config/systemd/user" \
+mkdir -p "${HOME}/.local/bin" "${HOME}/.config/psctrl" \
   "${HOME}/.local/share/applications" "${HOME}/.local/share/icons/hicolor/scalable/apps"
 if [[ "$(readlink -f "${APPIMAGE}")" != "$(readlink -f "${TARGET}")" ]]; then
-  # Copy then rename: the old file may be in use by the running service
+  # Copy then rename: the old file may be running
   cp "${APPIMAGE}" "${TARGET}.new"
   chmod 755 "${TARGET}.new"
   mv -f "${TARGET}.new" "${TARGET}"
 fi
 
-echo "==> Installing udev rules and loading uhid/uinput (needs sudo)..."
-# Go through a pipe: root cannot read files inside a FUSE-mounted AppImage
-sudo tee /etc/udev/rules.d/99-psctrl.rules >/dev/null < "${SHARE}/99-psctrl.rules"
-sudo tee /etc/udev/rules.d/72-psctrl-hide.rules >/dev/null < "${SHARE}/72-psctrl-hide.rules"
-printf 'uhid\nuinput\n' | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
-sudo modprobe -a uhid uinput || true
-sudo udevadm control --reload-rules
-sudo udevadm trigger
-sudo usermod -aG input "$(id -un)"
-
-echo "==> Installing the helper that hides the real controller from Steam..."
-# Outside the AppImage: root must not run a file that your user can change
-if [[ -x /usr/bin/python3 ]]; then
-  sudo mkdir -p /usr/local/lib/psctrl
-  sudo tee /usr/local/lib/psctrl/psctrl-hide >/dev/null < "${SHARE}/psctrl-hide"
-  sudo chmod 755 /usr/local/lib/psctrl /usr/local/lib/psctrl/psctrl-hide
-  sudo tee /etc/systemd/system/psctrl-hide.socket >/dev/null < "${SHARE}/psctrl-hide.socket"
-  sed 's|/usr/lib/psctrl/|/usr/local/lib/psctrl/|' "${SHARE}/psctrl-hide.service" |
-    sudo tee /etc/systemd/system/psctrl-hide.service >/dev/null
-  sudo systemctl daemon-reload
-  sudo systemctl enable psctrl-hide.socket
-  sudo systemctl stop psctrl-hide.service 2>/dev/null || true  # an update's old helper
-  sudo systemctl restart psctrl-hide.socket
-else
-  echo "Skipped: it needs python3. Install that and run setup again to use it." >&2
-fi
-
-echo "==> Installing config, background service, and app launcher..."
+echo "==> Installing config and app launcher..."
 if [[ ! -f "${HOME}/.config/psctrl/config.toml" ]]; then
   cp "${SHARE}/default_config.toml" "${HOME}/.config/psctrl/config.toml"
   chmod 644 "${HOME}/.config/psctrl/config.toml"
 fi
-sed 's|^ExecStart=.*|ExecStart=%h/.local/bin/psctrl.AppImage daemon --config %h/.config/psctrl/config.toml|' \
-  "${SHARE}/psctrl.service" > "${HOME}/.config/systemd/user/psctrl.service"
 sed -e "s|^Exec=.*|Exec=\"${TARGET}\"|" -e 's|^Icon=.*|Icon=psctrl|' \
   "${SHARE}/psctrl-gui.desktop" > "${HOME}/.local/share/applications/psctrl-gui.desktop"
 cat "${SHARE}/psctrl.svg" > "${HOME}/.local/share/icons/hicolor/scalable/apps/psctrl.svg"
 
-systemctl --user daemon-reload
-systemctl --user enable psctrl.service
-systemctl --user restart psctrl.service
+# Up to 0.2.0 psctrl ran as a service; now the app starts and stops it
+systemctl --user disable --now psctrl.service 2>/dev/null || true
+rm -f "${HOME}/.config/systemd/user/psctrl.service"
+systemctl --user daemon-reload || true
 
 echo
-echo "Done. Log out and back in once so the 'input' group applies, then open"
-echo "'psctrl Controller Monitor' from your app menu."
+echo "Done. Open 'psctrl Controller Monitor' from your app menu. The controller goes through"
+echo "psctrl while it is open or in the tray. If it was already open, open it again to update it."
