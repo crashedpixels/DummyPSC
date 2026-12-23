@@ -3,7 +3,9 @@
 import http.server
 import json
 import os
+from pathlib import Path
 import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -13,7 +15,7 @@ import urllib.request
 
 from psctrl import daemon as d
 from psctrl.power import PowerConfig
-from psctrl.protocol import ControllerModel
+from psctrl.protocol import ControllerModel, output_report_color
 
 
 def _wait(cond, timeout=5.0):
@@ -93,6 +95,41 @@ class TestRelayLoop(unittest.TestCase):
         self.assertEqual(self.xbox.call_count, 3)
         self.assertTrue(self.thread.is_alive())
 
+    def _pad_colors(self):
+        colors = []
+        self.pad.settimeout(0.05)
+        try:
+            while True:
+                color = output_report_color(ControllerModel.DUALSENSE, self.pad.recv(256))
+                if color is not None:
+                    colors.append(color)
+        except TimeoutError:
+            return colors
+
+    def test_lightbar_color_is_sent_without_a_game(self):
+        self.daemon.config.read_battery_voltage = False
+        self.daemon.config.lightbar_brightness_pct = 100
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.assertEqual(self._pad_colors(), [])
+        self.daemon.update_config({"lightbar_color": "#ff8800"})
+        time.sleep(0.4)
+        self.assertEqual(self._pad_colors(), [(255, 136, 0)])
+        with self.daemon.lock:
+            self.daemon.policy.stats.last_activity_ts -= 100  # idle turns it off
+        time.sleep(0.4)
+        self.assertEqual(self._pad_colors()[-1], (0, 0, 0))
+
+    def test_missing_hide_helper_does_not_interrupt_play(self):
+        with mock.patch.object(d, "HIDE_RETRY_SECONDS", 0.0):
+            self.thread.start()
+            self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+            time.sleep(0.6)
+            self.assertEqual(self.xbox.call_count, 1)
+        status = self.daemon.get_status()
+        self.assertFalse(status["physical_hidden"])
+        self.assertTrue(status["hide_error"])
+
     def test_voltage_is_polled_and_gives_up_when_unsupported(self):
         with mock.patch.object(d, "VOLTAGE_POLL_SECONDS", 0.0), \
                 mock.patch.object(d, "read_battery_voltage", side_effect=[3800] + [None] * 9) as read:
@@ -102,6 +139,23 @@ class TestRelayLoop(unittest.TestCase):
                 time.sleep(0.03)
             self.assertEqual(read.call_count, 1 + d.VOLTAGE_MAX_FAILURES)
             self.assertIsNone(self.daemon.get_status()["telemetry"]["voltage_mv"])
+
+
+class TestSaveSettings(unittest.TestCase):
+    def test_keeps_the_rest_of_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c.toml"
+            path.write_text("# mine\n[server]\nport = 1\n\n[power] # x\nstick_deadzone = 0.1 # keep\n")
+            d.save_settings(path, {"lightbar_color": "#010203", "hide_physical_controller": False})
+            d.save_settings(path, {"lightbar_color": "#ff8800"})
+            text = path.read_text()
+            self.assertIn("stick_deadzone = 0.1 # keep", text)
+            self.assertEqual(text.count("lightbar_color"), 1)
+            cfg, _, port = d.load_config_file(path)
+            self.assertEqual((cfg.lightbar_color, cfg.hide_physical_controller, cfg.stick_deadzone, port), ("#ff8800", False, 0.1, 1))
+            path.write_text("")
+            d.save_settings(path, {"lightbar_color": ""})
+            self.assertEqual(d.load_config_file(path)[0].lightbar_color, "")
 
 
 class TestHttpApi(unittest.TestCase):

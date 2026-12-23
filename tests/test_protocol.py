@@ -2,6 +2,7 @@
 
 import unittest
 
+from psctrl import protocol
 from psctrl.power import PowerConfig, PowerPolicy
 from psctrl.protocol import (
     ControllerModel,
@@ -130,6 +131,48 @@ class TestBatteryVoltage(unittest.TestCase):
         self.assertIsNone(parse_battery_voltage_reply(reply(2, 0)))
         self.assertIsNone(parse_battery_voltage_reply(b"\x81" + bytes(63)))
         self.assertIsNone(parse_battery_voltage_reply(b""))
+
+
+class TestLightbar(unittest.TestCase):
+    CASES = (
+        (ControllerModel.DUALSENSE, True, 78, 47),
+        (ControllerModel.DUALSENSE_EDGE, False, 63, 45),
+        (ControllerModel.DS4_V2, True, 78, 8),
+        (ControllerModel.DS4_V1, False, 32, 6),
+    )
+
+    def test_built_report_and_override(self):
+        for model, bt, size, offset in self.CASES:
+            with self.subTest(model=model, bt=bt):
+                report = protocol.build_lightbar_report(model, bt, (200, 100, 50), seq=17)
+                self.assertEqual(len(report), size)
+                self.assertEqual(tuple(report[offset : offset + 3]), (200, 100, 50))
+                self.assertEqual(protocol.output_report_color(model, report), (200, 100, 50))
+                out = transform_output_report(model, report, lightbar_scale=0.5, lightbar_color=(0, 255, 10))
+                self.assertEqual(protocol.output_report_color(model, out), (0, 127, 5))
+                if bt:
+                    self.assertEqual(out, protocol.attach_bt_crc32(0xA2, out[:-4]))
+
+    def test_reports_that_leave_the_lightbar_alone_still_do(self):
+        report = bytearray(63)
+        report[0] = 0x02
+        out = transform_output_report(ControllerModel.DUALSENSE, bytes(report), lightbar_color=(1, 2, 3))
+        self.assertIsNone(protocol.output_report_color(ControllerModel.DUALSENSE, out))
+
+    def test_dualshock3_has_no_lightbar(self):
+        self.assertIsNone(protocol.build_lightbar_report(ControllerModel.DS3, True, (1, 2, 3)))
+        self.assertEqual(transform_output_report(ControllerModel.DS3, b"\x01\x02", lightbar_color=(1, 2, 3)), b"\x01\x02")
+
+    def test_color_setting(self):
+        cfg = PowerConfig()
+        cfg.update({"lightbar_color": "FF8800"})
+        self.assertEqual(cfg.lightbar_color, "#ff8800")
+        self.assertEqual(protocol.parse_color(cfg.lightbar_color), (255, 136, 0))
+        for bad in ("red", "#fff", "#12345g"):
+            with self.assertRaises(ValueError):
+                cfg.update({"lightbar_color": bad})
+        cfg.update({"lightbar_color": ""})
+        self.assertIsNone(protocol.parse_color(cfg.lightbar_color))
 
 
 class TestVirtualMac(unittest.TestCase):

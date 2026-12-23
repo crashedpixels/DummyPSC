@@ -1,0 +1,113 @@
+"""The hide helper (a script outside the package) and its client, over a real socket."""
+
+from importlib.machinery import SourceFileLoader
+import importlib.util
+import os
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from psctrl.hiding import ControllerHider
+
+SCRIPT = Path(__file__).parent.parent / "config" / "psctrl-hide"
+
+
+def load_helper():
+    loader = SourceFileLoader("psctrl_hide", str(SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("psctrl_hide", loader))
+    with mock.patch("sys.dont_write_bytecode", True):
+        loader.exec_module(module)
+    return module
+
+
+class TestHiding(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.h = load_helper()
+        self.h.FLAG = self.root / "run" / "hide"
+        self.h.HID_DEVICES = self.root / "devices"
+        self.h.HIDRAW = self.root / "hidraw"
+        self.h.GRACE_SECONDS = 0.2
+        self.h.subprocess = mock.Mock()
+        self.h.print = lambda *a, **k: None
+        self.driver = self.root / "driver"
+        self.driver.mkdir()
+        self.add("0005:054C:0CE6.0001", "0005:0000054C:00000CE6", "aa:bb", "hidraw0")
+        self.add("0005:054C:0CE6.0002", "0005:0000054C:00000CE6", "psctrl/uhid", "hidraw1")
+        self.add("0003:046D:C52B.0003", "0003:0000046D:0000C52B", "usb", "hidraw2")
+
+    def add(self, name, hid_id, phys, hidraw):
+        dev = self.h.HID_DEVICES / name
+        dev.mkdir(parents=True)
+        (dev / "uevent").write_text(f"DRIVER=x\nHID_ID={hid_id}\nHID_PHYS={phys}\n")
+        (dev / "driver").symlink_to(self.driver)
+        (self.h.HIDRAW / hidraw).mkdir(parents=True)
+        (self.h.HIDRAW / hidraw / "device").symlink_to(dev)
+
+    def start(self):
+        path = str(self.root / "s")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(listener.close)
+        listener.bind(path)
+        listener.listen()
+
+        def run():
+            self.h.serve(listener)
+            self.h.restore()
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+        return ControllerHider(path)
+
+    def test_only_the_real_controller_is_reregistered_and_handed_out(self):
+        hider = self.start()
+        hider.acquire()
+        self.assertTrue(self.h.FLAG.exists())
+        self.assertEqual((self.driver / "unbind").read_text(), "0005:054C:0CE6.0001")
+        self.assertEqual((self.driver / "bind").read_text(), "0005:054C:0CE6.0001")
+        started = time.monotonic()
+        self.assertTrue(hider.active)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+        real_open = os.open
+        with mock.patch.object(self.h.os, "open", lambda p, f: real_open("/dev/null", f) if p == "/dev/hidraw0" else self.fail(p)):
+            fd = hider.open("/dev/hidraw0")
+            self.assertFalse(os.get_inheritable(fd))
+            os.close(fd)
+            for other in ("hidraw1", "hidraw2", "../mem", "hidraw0/../x"):
+                with self.assertRaises(OSError):
+                    hider.open("/x/" + other if "/" not in other else other)
+        self.assertTrue(hider.active)
+
+        hider.release()
+        self.thread.join(5)
+        self.assertFalse(self.thread.is_alive())
+        self.assertFalse(self.h.FLAG.exists())
+
+    def test_reconnecting_within_the_grace_period_stays_hidden(self):
+        hider = self.start()
+        with mock.patch.object(self.h, "reregister_controllers") as rereg:
+            hider.acquire()
+            hider.release()
+            hider.acquire()
+            time.sleep(0.4)
+            self.assertEqual(rereg.call_count, 1)
+            hider.release()
+            self.thread.join(5)
+            self.assertEqual(rereg.call_count, 2)
+
+    def test_missing_helper(self):
+        hider = ControllerHider(str(self.root / "missing"))
+        with self.assertRaises(OSError):
+            hider.acquire()
+        self.assertFalse(hider.active)
+
+
+if __name__ == "__main__":
+    unittest.main()

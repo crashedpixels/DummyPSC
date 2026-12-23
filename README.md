@@ -42,6 +42,7 @@ sudo usermod -aG input "$USER"
 # 5. Copy default config and enable the background daemon
 mkdir -p ~/.config/psctrl
 cp /etc/psctrl/config.toml ~/.config/psctrl/config.toml
+sudo systemctl enable --now psctrl-hide.socket
 systemctl --user enable --now psctrl.service
 
 # 6. Launch the native desktop GUI (or pick "psctrl Controller Monitor" in your app menu)
@@ -57,6 +58,37 @@ psctrld --simulate
 # Terminal 2: launch native desktop GUI (or open http://127.0.0.1:8741)
 psctrl-gui
 ```
+
+## Lightbar Color
+
+Tick **Custom Lightbar Color** in the GUI or web page, or use the command line. It replaces the color that Steam
+or the game sets, on DualShock 4 and DualSense. The brightness cap and idle/low-battery dimming still apply, so
+raise **Lightbar Cap** if the color looks dark.
+
+```bash
+psctrl set lightbar_color "#ff8800"
+psctrl set lightbar_color off
+```
+
+## Hiding the Real Controller From Steam
+
+While `psctrld` runs, Steam and games can only open the virtual controller, which avoids double input. When it
+stops, the real controller becomes available again. A small root service (`psctrl-hide`) does this, because
+`psctrld` runs as the same user as Steam. It re-registers the controller at that moment, so programs that already
+had it open lose it. To turn it off: `psctrl set hide_physical_controller off`.
+
+To remove the service:
+
+```bash
+sudo systemctl disable --now psctrl-hide.socket psctrl-hide.service
+sudo rm -rf /usr/local/lib/psctrl /etc/systemd/system/psctrl-hide.* /etc/udev/rules.d/72-psctrl-hide.rules
+```
+
+## Tray Icon
+
+Closing the window keeps psctrl in the system tray, with the battery level in its tooltip. Click the icon to open
+the window, or right-click it to quit. On desktops without a tray, closing the window quits. The background
+service keeps running either way.
 
 ## Battery Monitoring
 
@@ -77,7 +109,8 @@ psctrl set battery_capacity_mah 1300
 ```
 
 To stop voltage requests: `psctrl set read_battery_voltage off`. Changes made with `psctrl set` last until the
-daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them.
+daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them. Only the lightbar color and hiding the
+real controller are saved there for you.
 
 ## Project Structure
 
@@ -89,6 +122,7 @@ daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them.
 - `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
 - `psctrl/protocol.py` — Sony VID/PID database, Bluetooth CRC32 checksums (`0xA1`/`0xA2`), DS4/DualSense report parsers, IMU masking, and output report transforms.
 - `psctrl/cli.py` — CLI client (`psctrl status`, `psctrl mode sony|xbox`, `psctrl set <key> <val>`, `psctrl disconnect`).
+- `psctrl/hiding.py`, `config/psctrl-hide*`, `config/72-psctrl-hide.rules` — Root helper that hides the real controller, and its client.
 - `config/99-psctrl.rules`, `config/psctrl.service`, `config/psctrl-gui.desktop`, `config/default_config.toml` — System integration configs.
 
 ## Running Tests

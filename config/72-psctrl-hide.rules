@@ -1,0 +1,17 @@
+# Hide real PlayStation controllers while psctrld uses them.
+# /run/psctrl/hide exists only during that time; see psctrl-hide.
+# Numbered to run after the rules that grant access (70-uaccess, Steam's) and before
+# 73-seat-late, which applies it.
+
+ACTION=="remove", GOTO="psctrl_hide_end"
+
+# Decide once per controller. Our own virtual one has HID_PHYS=psctrl/uhid.
+SUBSYSTEM=="hid", KERNEL=="*:054C:0268.*|*:054C:05C4.*|*:054C:09CC.*|*:054C:0BA0.*|*:054C:0CE6.*|*:054C:0DF2.*", \
+  ENV{HID_PHYS}!="psctrl/uhid", TEST=="/run/psctrl/hide", ENV{PSCTRL_HIDE}="1"
+
+# Buttons, touchpad, motion sensors, and raw access all inherit it
+SUBSYSTEM=="hidraw|input", IMPORT{parent}="PSCTRL_HIDE"
+SUBSYSTEM=="hidraw|input", ENV{PSCTRL_HIDE}=="1", OWNER:="root", GROUP:="root", MODE:="0600", \
+  TAG-="uaccess", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+
+LABEL="psctrl_hide_end"

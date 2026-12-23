@@ -166,6 +166,17 @@
         </div>
 
         <div class="control-row">
+          <div><label>Hide Real Controller</label><div class="desc" id="hide-desc">Steam and games only see the virtual one</div></div>
+          <input type="checkbox" id="hide_physical_controller" onchange="setCfg({hide_physical_controller: this.checked})" />
+        </div>
+        <div class="control-row">
+          <div><label>Custom Lightbar Color</label><div class="desc">Off = Steam or the game decides</div></div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <input type="color" id="lightbar_color" value="#0000ff" aria-label="Lightbar color" onchange="setCfg({lightbar_color: this.value})" />
+            <input type="checkbox" id="use_color" aria-label="Use custom lightbar color" onchange="setCfg({lightbar_color: this.checked ? document.getElementById('lightbar_color').value : ''})" />
+          </div>
+        </div>
+        <div class="control-row">
           <div><label>Idle Auto-Disconnect</label><div class="desc">Powers off controller via BlueZ when idle</div></div>
           <input type="checkbox" id="idle_disconnect_enabled" onchange="setCfg({idle_disconnect_enabled: this.checked})" />
         </div>
@@ -302,7 +313,13 @@
       document.getElementById('btn-sony').classList.toggle('active', cfg.output_mode === 'sony');
       document.getElementById('btn-xbox').classList.toggle('active', cfg.output_mode === 'xbox');
 
-      ['idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense','read_battery_voltage'].forEach(k => setChecked(k, cfg[k]));
+      setChecked('use_color', cfg.lightbar_color);
+      const colorEl = document.getElementById('lightbar_color');
+      if (cfg.lightbar_color && document.activeElement !== colorEl) colorEl.value = cfg.lightbar_color;
+      document.getElementById('hide-desc').textContent = d.hide_error
+        ? `Not working: ${d.hide_error}. Run setup or install.sh` : 'Steam and games only see the virtual one';
+
+      ['hide_physical_controller','idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense','read_battery_voltage'].forEach(k => setChecked(k, cfg[k]));
       setRange('idle_timeout_seconds', 'lbl-timeout', cfg.idle_timeout_seconds);
       setRange('stick_deadzone', 'lbl-dz', cfg.stick_deadzone);
       setRange('lightbar_brightness_pct', 'lbl-led', cfg.lightbar_brightness_pct);

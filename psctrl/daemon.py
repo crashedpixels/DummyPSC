@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import select
 import signal
 import struct
@@ -20,6 +21,7 @@ import tomllib
 
 from . import __version__
 from .battery import BatteryTracker, read_sysfs_battery
+from .hiding import ControllerHider
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
     ControllerModel,
@@ -27,26 +29,27 @@ from .protocol import (
     TEST_RESULT_REPORT,
     UnifiedState,
     build_battery_voltage_request,
+    build_lightbar_report,
     identify_sony_model,
     mask_input_imu,
+    output_report_color,
     parse_battery_voltage_reply,
+    parse_color,
     parse_input_report,
     rewrite_mac_report,
+    scale_color,
     supports_battery_voltage,
     transform_output_report,
     virtual_uniq,
 )
 from .virtual_devices import BUS_BLUETOOTH, UhidDevice, XboxUinputDevice
 
-# Linux hidraw ioctl for reading report descriptor
-# HIDIOCGRDESCSIZE = _IOR('H', 0x01, int)
-# HIDIOCGRDESC     = _IOR('H', 0x02, struct hidraw_report_descriptor)
-HIDIOCGRDESCSIZE = 0x80044801
-HIDIOCGRDESC = 0x90044802
-HID_MAX_DESCRIPTOR_SIZE = 4096
-
 VOLTAGE_POLL_SECONDS = 60.0
 VOLTAGE_MAX_FAILURES = 3
+HIDE_RETRY_SECONDS = 30.0
+
+# Changes to these are written to the config file; the rest last until a restart
+SAVED_SETTINGS = {"lightbar_color", "hide_physical_controller"}
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
 
@@ -109,19 +112,8 @@ def discover_sony_controllers() -> list[PhysicalController]:
         model, canonical_name = info
         dev_path = f"/dev/{entry.name}"
 
-        rdesc = b""
-        try:
-            fd = os.open(dev_path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-            try:
-                size_buf = bytearray(4)
-                fcntl.ioctl(fd, HIDIOCGRDESCSIZE, size_buf)
-                desc_size = struct.unpack("<I", size_buf)[0]
-                desc_buf = bytearray(4 + HID_MAX_DESCRIPTOR_SIZE)
-                struct.pack_into("<I", desc_buf, 0, min(desc_size, HID_MAX_DESCRIPTOR_SIZE))
-                fcntl.ioctl(fd, HIDIOCGRDESC, desc_buf)
-                rdesc = bytes(desc_buf[4 : 4 + min(desc_size, HID_MAX_DESCRIPTOR_SIZE)])
-            finally:
-                os.close(fd)
+        try:  # from sysfs, because the device node may be hidden from us too
+            rdesc = (entry / "device" / "report_descriptor").read_bytes()
         except OSError:
             continue
 
@@ -184,12 +176,30 @@ def load_config_file(path: Path | None) -> tuple[PowerConfig, str, int]:
     return cfg, host, port
 
 
+def save_settings(path: Path, values: dict[str, str | bool]) -> None:
+    """Set keys of the TOML config in place, keeping the user's comments and order."""
+    path = path.resolve()
+    text = path.read_text(encoding="utf-8")
+    for key, value in values.items():
+        line = f"{key} = {json.dumps(value)}"
+        text, found = re.subn(rf"(?m)^[ \t]*{key}[ \t]*=.*$", line, text, count=1)
+        if not found:
+            text, found = re.subn(r"(?m)^\[power\][ \t]*(#.*)?$", lambda m: f"{m[0]}\n{line}", text, count=1)
+        if not found:
+            text = f"{text.rstrip()}\n\n[power]\n{line}\n"
+    tomllib.loads(text)
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
 class RelayDaemon:
     """Manages active controller relay, power policy, simulation mode, and telemetry logs."""
 
-    def __init__(self, config: PowerConfig, *, simulate: bool = False) -> None:
+    def __init__(self, config: PowerConfig, *, simulate: bool = False, config_path: Path | None = None) -> None:
         self.lock = threading.Lock()
         self.config = config
+        self.config_path = config_path
         self.policy = PowerPolicy(config)
         self.battery = BatteryTracker(db_path=":memory:" if simulate else None or (Path.home() / ".local" / "share" / "psctrl" / "battery.db"))
         self.simulate = simulate
@@ -208,6 +218,15 @@ class RelayDaemon:
         self._voltage_failures: int = 0
         self._next_voltage_poll: float = 0.0
         self._voltage_thread: threading.Thread | None = None
+        self._hider = ControllerHider()
+        self._next_hide_try: float = 0.0
+        self._hide_error: str | None = None
+        self._hiding: bool = False
+        self._hide_changed: bool = False
+        self._game_color: tuple[int, int, int] | None = None
+        self._lightbar_sent: tuple[int, int, int] | None = None
+        self._lightbar_resend: list[float] = []
+        self._lightbar_seq: int = 0
 
         self.log("info", "psctrld initialized" + (" (simulation mode)" if simulate else ""))
 
@@ -239,6 +258,8 @@ class RelayDaemon:
                 "simulate": self.simulate,
                 "controller": ctrl,
                 "active_mode": self._active_mode,
+                "physical_hidden": self._hiding,
+                "hide_error": self._hide_error,
                 "config": self.config.to_dict(),
                 "battery_tracking": self._battery_summary_locked(),
                 "telemetry": {
@@ -311,6 +332,18 @@ class RelayDaemon:
                     self._voltage_mv = None
             if "output_mode" in changed:
                 self._switch_output_mode_locked(self.config.output_mode)
+            if "hide_physical_controller" in changed:
+                self._next_hide_try = 0.0
+                self._hide_changed = True
+            if "lightbar_color" in changed:
+                # Again a moment later, in case a throttled report still has the old color
+                self._lightbar_resend = [time.monotonic() + 0.5]
+            to_save = {k: getattr(self.config, k) for k in changed if k in SAVED_SETTINGS}
+            if to_save and self.config_path:
+                try:
+                    save_settings(self.config_path, to_save)
+                except (OSError, ValueError) as exc:
+                    self.log("warn", f"Could not save {', '.join(to_save)} to {self.config_path}: {exc}")
         return self.get_status()
 
     def get_battery(self, limit: int = 120) -> dict:
@@ -406,6 +439,8 @@ class RelayDaemon:
             self._phys_fd = -1
         self.active_ctrl = None
         self._last_state = None
+        self._game_color = None
+        self._lightbar_sent = None
         self._voltage_mv = None
         self._voltage_failures = 0
         self._next_voltage_poll = 0.0
@@ -482,6 +517,60 @@ class RelayDaemon:
                     dummy_out = f"led:{round(scale * 255)}:rumble:{0 if self.config.suppress_rumble else (tick // 20 % 2)}".encode()
                     self.policy.should_send_output(dummy_out)
 
+    def _update_hiding(self) -> None:
+        """Connect to or leave the root helper so that it matches the setting."""
+        wanted = self.config.hide_physical_controller
+        active = self._hider.active
+        if wanted and not active and time.monotonic() >= self._next_hide_try:
+            self._next_hide_try = time.monotonic() + HIDE_RETRY_SECONDS
+            with self.lock:
+                self._teardown_hardware_locked()  # the helper re-registers the controller
+            try:
+                self._hider.acquire()
+                active, error = True, None
+                self._next_hide_try = 0.0  # if the helper dies, hide again right away
+            except OSError as exc:
+                error = str(exc)
+            with self.lock:
+                if active:
+                    self.log("info", "Real controller is hidden from Steam and other programs")
+                elif error != self._hide_error:
+                    self.log("warn", f"Steam can still see the real controller ({error}). Run setup or install.sh to fix")
+                self._hide_error = error
+        elif not wanted and (active or self._hide_error):
+            with self.lock:
+                self._teardown_hardware_locked()
+                self._hide_error = None
+                if active:
+                    self.log("info", "Real controller is visible to other programs")
+            self._hider.release()
+            active = False
+        self._hiding = active
+
+    def _update_lightbar_locked(self) -> None:
+        """Send the lightbar color when it should change without the game asking for it.
+
+        That is a new color, or the brightness changing (idle, low battery, the setting).
+        """
+        ctrl = self.active_ctrl
+        base = parse_color(self.config.lightbar_color) or self._game_color
+        if not ctrl or self._phys_fd < 0 or base is None:
+            return
+        color = scale_color(base, self.policy.effective_lightbar_scale())
+        now = time.monotonic()
+        due = [t for t in self._lightbar_resend if t <= now]
+        if color == self._lightbar_sent and not due:
+            return
+        self._lightbar_resend = [t for t in self._lightbar_resend if t > now]
+        self._lightbar_sent = color
+        self._lightbar_seq += 1
+        report = build_lightbar_report(ctrl.model, ctrl.bus == BUS_BLUETOOTH, color, self._lightbar_seq)
+        if report:
+            try:
+                os.write(self._phys_fd, report)
+            except OSError:
+                pass
+
     def _run_hardware(self) -> None:
         while self.running:
             try:
@@ -493,21 +582,31 @@ class RelayDaemon:
                 time.sleep(2.0)
         with self.lock:
             self._teardown_hardware_locked()
+        self._hider.release()
 
     def _relay_until_stopped(self) -> None:
         next_disconnect_try = 0.0
         while self.running:
+            # Never retry in mid-game: hiding has to detach the controller first
+            if not self.active_ctrl or self._hide_changed:
+                self._hide_changed = False
+                self._update_hiding()
             if not self.active_ctrl:
                 candidates = discover_sony_controllers()
                 if candidates:
                     ctrl = candidates[0]
                     try:
-                        fd = os.open(ctrl.hidraw_path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+                        if self._hiding:
+                            fd = self._hider.open(ctrl.hidraw_path)
+                        else:
+                            fd = os.open(ctrl.hidraw_path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
                         with self.lock:
                             self.active_ctrl = ctrl
                             self._phys_fd = fd
                             self._last_sysfs_poll = 0.0
                             self.policy.on_attach()
+                            # The kernel driver sets its own color while it starts up
+                            self._lightbar_resend = [time.monotonic() + s for s in (1.0, 3.0)]
                             self._open_virtual_locked(ctrl)
                             self.log("info", f"Attached {ctrl.name} ({ctrl.hidraw_path}, uniq={ctrl.uniq})")
                     except OSError as exc:
@@ -572,13 +671,18 @@ class RelayDaemon:
                 if self._uhid and self._uhid.fd in readable and self.active_ctrl:
                     for ev_kind, payload in self._uhid.read_events():
                         if ev_kind == "output":
+                            game_color = output_report_color(self.active_ctrl.model, payload)
                             transformed = transform_output_report(
                                 self.active_ctrl.model,
                                 payload,
                                 lightbar_scale=self.policy.effective_lightbar_scale(),
+                                lightbar_color=parse_color(self.config.lightbar_color),
                                 suppress_rumble=self.config.suppress_rumble,
                                 release_adaptive_triggers=self.config.release_adaptive_triggers,
                             )
+                            if game_color is not None:
+                                self._game_color = game_color
+                                self._lightbar_sent = output_report_color(self.active_ctrl.model, transformed)
                             if self.policy.should_send_output(transformed):
                                 try:
                                     os.write(self._phys_fd, transformed)
@@ -607,6 +711,7 @@ class RelayDaemon:
                         os.write(self._phys_fd, pending)
                     except OSError:
                         pass
+                self._update_lightbar_locked()
 
             now_mono = time.monotonic()
             # Only fall back to sysfs when input reports carry no battery level: the
@@ -729,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.port:
         port = args.port
 
-    daemon = RelayDaemon(cfg, simulate=args.simulate)
+    daemon = RelayDaemon(cfg, simulate=args.simulate, config_path=args.config)
     server = http.server.ThreadingHTTPServer((host, port), make_http_handler(daemon))
 
     def _stop(_sig, _frame) -> None:

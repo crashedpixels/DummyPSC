@@ -1,0 +1,61 @@
+"""Client for the psctrl-hide root helper (config/psctrl-hide)."""
+
+from __future__ import annotations
+
+import os
+import select
+import socket
+
+SOCKET_PATH = "/run/psctrl-hide.sock"
+
+
+class ControllerHider:
+    """The real controller stays hidden from other programs while this is connected."""
+
+    def __init__(self, path: str = SOCKET_PATH) -> None:
+        self._path = path
+        self._sock: socket.socket | None = None
+
+    def acquire(self) -> None:
+        """Hide the controller. Raises OSError if the helper is missing or fails."""
+        if self._sock:
+            return
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            sock.settimeout(20.0)  # re-registering a Bluetooth controller takes a while
+            sock.connect(self._path)
+            if sock.recv(64) != b"ready":
+                raise OSError("the helper stopped")
+        except OSError:
+            sock.close()
+            raise
+        self._sock = sock
+
+    @property
+    def active(self) -> bool:
+        """Whether the helper is still there; it only ever speaks when spoken to."""
+        if self._sock:
+            if not select.select([self._sock], [], [], 0)[0]:
+                return True
+            self.release()  # readable without a question means it hung up
+        return False
+
+    def open(self, hidraw_path: str) -> int:
+        """Get a descriptor for a hidden controller."""
+        if not self._sock:
+            raise OSError("not connected to the helper")
+        try:
+            self._sock.send(os.path.basename(hidraw_path).encode())
+            message, fds, _, _ = socket.recv_fds(self._sock, 256, 1)
+        except OSError:
+            self.release()
+            raise
+        if not fds:
+            raise OSError(message.decode("utf-8", "replace") or "the helper stopped")
+        os.set_inheritable(fds[0], False)
+        return fds[0]
+
+    def release(self) -> None:
+        if self._sock:
+            self._sock.close()
+            self._sock = None

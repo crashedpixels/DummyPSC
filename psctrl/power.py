@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,11 +20,13 @@ class PowerConfig:
     output_mode: str = "sony"  # "sony" (uhid) or "xbox" (uinput)
     spoof_edge_as_dualsense: bool = True
     preserve_uniq: bool = True
+    hide_physical_controller: bool = True
 
     idle_disconnect_enabled: bool = True
     idle_timeout_seconds: int = 600
     stick_deadzone: float = 0.08
 
+    lightbar_color: str = ""  # "#rrggbb", or "" for whatever Steam or the game sets
     lightbar_brightness_pct: int = 25
     dim_on_low_battery: bool = True
     low_battery_threshold_pct: int = 20
@@ -59,6 +62,11 @@ class PowerConfig:
                 coerced = coerced.lower()
                 if coerced not in ("sony", "xbox"):
                     raise ValueError("output_mode must be 'sony' or 'xbox'")
+            elif key == "lightbar_color":
+                coerced = coerced.strip().lower().lstrip("#")
+                if coerced and not re.fullmatch(r"[0-9a-f]{6}", coerced):
+                    raise ValueError("lightbar_color must look like '#ff8800', or be empty")
+                coerced = coerced and f"#{coerced}"
             elif key == "idle_timeout_seconds":
                 coerced = max(30, min(3600, coerced))
             elif key == "stick_deadzone":

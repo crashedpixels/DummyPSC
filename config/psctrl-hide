@@ -1,0 +1,141 @@
+#!/usr/bin/python3 -I
+"""Root helper that hides the real PlayStation controller while psctrld is connected.
+
+psctrld and Steam run as the same user, so file permissions alone cannot tell them
+apart. While a client is connected to our socket, this helper makes the real
+controller's device nodes root-only (72-psctrl-hide.rules, switched on by FLAG) and
+hands psctrld an open descriptor instead. When the last client goes, however it ends,
+the controller becomes a normal one again.
+
+Changing permissions does not affect programs that already have the device open, so the
+controller is re-registered with its driver, which closes it everywhere.
+
+Installed root-owned and started by psctrl-hide.socket. Standard library only.
+"""
+
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import subprocess
+import sys
+import time
+
+FLAG = Path("/run/psctrl/hide")
+HID_DEVICES = Path("/sys/bus/hid/devices")
+HIDRAW = Path("/sys/class/hidraw")
+SONY_ID = re.compile(r"^HID_ID=[0-9A-F]{4}:0000054C:0000(0268|05C4|09CC|0BA0|0CE6|0DF2)$", re.M)
+GRACE_SECONDS = 3.0  # keep hiding across a psctrld restart
+
+
+def is_real_controller(device: Path) -> bool:
+    try:
+        uevent = (device / "uevent").read_text(errors="replace")
+    except OSError:
+        return False
+    return bool(SONY_ID.search(uevent)) and "HID_PHYS=psctrl/uhid" not in uevent.splitlines()
+
+
+def reregister_controllers() -> None:
+    for device in sorted(HID_DEVICES.glob("*:054C:*")):
+        if not is_real_controller(device):
+            continue
+        try:
+            driver = (device / "driver").resolve(strict=True)
+            (driver / "unbind").write_text(device.name)
+        except OSError as exc:
+            print(f"Could not unbind {device.name}: {exc}", file=sys.stderr)
+            continue
+        for _ in range(3):
+            try:
+                (driver / "bind").write_text(device.name)
+                break
+            except OSError as exc:
+                print(f"Could not bind {device.name}: {exc}", file=sys.stderr)
+                time.sleep(0.5)
+    try:
+        subprocess.run(["udevadm", "settle", "--timeout=5"], check=False)
+    except OSError as exc:
+        print(f"udevadm: {exc}", file=sys.stderr)
+
+
+def hide() -> None:
+    if not FLAG.exists():
+        FLAG.parent.mkdir(mode=0o755, exist_ok=True)
+        FLAG.touch()
+        reregister_controllers()
+        print("Real controllers are hidden")
+
+
+def restore() -> None:
+    if FLAG.exists():
+        FLAG.unlink()
+        reregister_controllers()
+        print("Real controllers are visible again")
+
+
+def answer(client: socket.socket, name: str) -> None:
+    """Send an open descriptor for /dev/<name>, if it is a real Sony controller."""
+    if not re.fullmatch(r"hidraw\d+", name) or not is_real_controller(HIDRAW / name / "device"):
+        client.send(b"error: not a PlayStation controller")
+        return
+    try:
+        fd = os.open(f"/dev/{name}", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        client.send(f"error: {exc.strerror}".encode())
+        return
+    try:
+        socket.send_fds(client, [b"ok"], [fd])
+    finally:
+        os.close(fd)
+
+
+def serve(listener: socket.socket) -> None:
+    clients: list[socket.socket] = []
+    while True:
+        readable, _, _ = select.select([listener, *clients], [], [], None if clients else GRACE_SECONDS)
+        if not readable and not clients:
+            return  # systemd keeps listening and starts us again for the next client
+        for sock in readable:
+            if sock is listener:
+                client, _ = listener.accept()
+                client.settimeout(2.0)
+                clients.append(client)
+                hide()
+                message = None
+            else:
+                client = sock
+                try:
+                    message = client.recv(64)
+                except OSError:
+                    message = b""
+            try:
+                if message is None:
+                    client.send(b"ready")
+                elif message:
+                    answer(client, message.decode("ascii", "replace"))
+            except OSError:
+                message = b""
+            if message == b"":
+                clients.remove(client)
+                client.close()
+
+
+def main() -> int:
+    sys.stdout.reconfigure(line_buffering=True)
+    if sys.argv[1:] == ["--restore"]:  # ExecStopPost, in case we were killed
+        restore()
+        return 0
+    if os.environ.get("LISTEN_FDS") != "1":
+        print("Start this through psctrl-hide.socket", file=sys.stderr)
+        return 2
+    try:
+        serve(socket.socket(fileno=3))
+    finally:
+        restore()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

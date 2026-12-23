@@ -37,8 +37,14 @@ echo "==> Loading uhid/uinput kernel modules and persisting across reboots..."
 sudo modprobe -a uhid uinput || true
 echo -e "uhid\nuinput" | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
 
+echo "==> Installing the helper that hides the real controller from Steam..."
+sudo install -Dm755 -o root -g root "${SCRIPT_DIR}/config/psctrl-hide" /usr/local/lib/psctrl/psctrl-hide
+sudo cp "${SCRIPT_DIR}/config/psctrl-hide.socket" /etc/systemd/system/psctrl-hide.socket
+sed 's|/usr/lib/psctrl/|/usr/local/lib/psctrl/|' "${SCRIPT_DIR}/config/psctrl-hide.service" |
+  sudo tee /etc/systemd/system/psctrl-hide.service >/dev/null
+
 echo "==> Installing udev rules..."
-sudo cp "${SCRIPT_DIR}/config/99-psctrl.rules" /etc/udev/rules.d/99-psctrl.rules
+sudo cp "${SCRIPT_DIR}/config/99-psctrl.rules" "${SCRIPT_DIR}/config/72-psctrl-hide.rules" /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 
@@ -81,6 +87,11 @@ EOF
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${HOME}/.local/share/applications" || true
 fi
+
+sudo systemctl daemon-reload
+sudo systemctl enable psctrl-hide.socket
+sudo systemctl stop psctrl-hide.service 2>/dev/null || true  # an update's old helper
+sudo systemctl restart psctrl-hide.socket
 
 systemctl --user daemon-reload
 systemctl --user enable psctrl.service

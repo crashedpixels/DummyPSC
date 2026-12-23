@@ -17,6 +17,10 @@ spoof_edge_as_dualsense = true
 # controllers with the same MAC. false = new random MAC each time.
 preserve_uniq = true
 
+# Hide the real controller from Steam and games while psctrl runs, so they only see the
+# virtual one. Needs the root helper that setup / install.sh installs.
+hide_physical_controller = true
+
 [power]
 # Auto-disconnect Bluetooth controller after idle period (powers off DS3/DS4/DualSense)
 idle_disconnect_enabled = true
@@ -24,6 +28,9 @@ idle_timeout_seconds = 600
 
 # Ignore analog stick micro-jitter below this normalized threshold (0.0 - 0.5)
 stick_deadzone = 0.08
+
+# Lightbar color, e.g. "#ff8800". Empty = whatever Steam or the game sets
+lightbar_color = ""
 
 # Lightbar brightness cap (0 = off, 100 = full)
 lightbar_brightness_pct = 25

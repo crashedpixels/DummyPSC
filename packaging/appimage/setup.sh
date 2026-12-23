@@ -28,11 +28,29 @@ fi
 echo "==> Installing udev rules and loading uhid/uinput (needs sudo)..."
 # Go through a pipe: root cannot read files inside a FUSE-mounted AppImage
 sudo tee /etc/udev/rules.d/99-psctrl.rules >/dev/null < "${SHARE}/99-psctrl.rules"
+sudo tee /etc/udev/rules.d/72-psctrl-hide.rules >/dev/null < "${SHARE}/72-psctrl-hide.rules"
 printf 'uhid\nuinput\n' | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
 sudo modprobe -a uhid uinput || true
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 sudo usermod -aG input "$(id -un)"
+
+echo "==> Installing the helper that hides the real controller from Steam..."
+# Outside the AppImage: root must not run a file that your user can change
+if [[ -x /usr/bin/python3 ]]; then
+  sudo mkdir -p /usr/local/lib/psctrl
+  sudo tee /usr/local/lib/psctrl/psctrl-hide >/dev/null < "${SHARE}/psctrl-hide"
+  sudo chmod 755 /usr/local/lib/psctrl /usr/local/lib/psctrl/psctrl-hide
+  sudo tee /etc/systemd/system/psctrl-hide.socket >/dev/null < "${SHARE}/psctrl-hide.socket"
+  sed 's|/usr/lib/psctrl/|/usr/local/lib/psctrl/|' "${SHARE}/psctrl-hide.service" |
+    sudo tee /etc/systemd/system/psctrl-hide.service >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl enable psctrl-hide.socket
+  sudo systemctl stop psctrl-hide.service 2>/dev/null || true  # an update's old helper
+  sudo systemctl restart psctrl-hide.socket
+else
+  echo "Skipped: it needs python3. Install that and run setup again to use it." >&2
+fi
 
 echo "==> Installing config, background service, and app launcher..."
 if [[ ! -f "${HOME}/.config/psctrl/config.toml" ]]; then

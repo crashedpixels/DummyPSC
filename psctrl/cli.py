@@ -59,7 +59,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "mode":
             res = _request(args.url, "POST", "/api/config", {"output_mode": args.target})
         elif args.cmd == "set":
-            res = _request(args.url, "POST", "/api/config", {args.key: _parse_value(args.value)})
+            value = _parse_value(args.value)
+            if args.key == "lightbar_color":  # "001122" is not a number here
+                value = "" if value is False else args.value
+            res = _request(args.url, "POST", "/api/config", {args.key: value})
         elif args.cmd == "disconnect":
             res = _request(args.url, "POST", "/api/disconnect", {})
         elif args.cmd == "reset-stats":
@@ -69,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             parser.error("Unknown command")
             return 2
+    except urllib.error.HTTPError as exc:
+        print(f"psctrld refused: {exc.read().decode('utf-8', 'replace')}", file=sys.stderr)
+        return 1
     except urllib.error.URLError as exc:
         print(f"Could not reach psctrld at {args.url}: {exc}", file=sys.stderr)
         return 1

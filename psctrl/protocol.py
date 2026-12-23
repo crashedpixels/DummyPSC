@@ -385,50 +385,108 @@ def mask_input_imu(model: ControllerModel, report: bytes) -> bytes:
     return report
 
 
+_DS4_MODELS = (ControllerModel.DS4_V1, ControllerModel.DS4_V2)
+_DS5_MODELS = (ControllerModel.DUALSENSE, ControllerModel.DUALSENSE_EDGE)
+
+
+def parse_color(value: str) -> tuple[int, int, int] | None:
+    """'#rrggbb' to an RGB tuple; None for an empty string."""
+    return tuple(bytes.fromhex(value.lstrip("#"))) if value else None
+
+
+def _lightbar_field(model: ControllerModel, report: bytes) -> tuple[int, int, int] | None:
+    """(flag byte, flag bit, offset of RGB) of an output report, or None if it has no lightbar."""
+    if model in _DS4_MODELS:
+        if report[0] == 0x11 and len(report) >= 78:
+            return 3, 0x02, 8
+        if report[0] == 0x05 and len(report) >= 9:
+            return 1, 0x02, 6
+    if model in _DS5_MODELS:
+        if report[0] == 0x31 and len(report) >= 78:
+            c = _ds5_bt_common(report)
+            return c + 1, 0x04, c + 44
+        if report[0] == 0x02 and len(report) >= 48:
+            return 2, 0x04, 45
+    return None
+
+
+def _ds5_bt_common(report: bytes) -> int:
+    # Two layouts are in use. Linux hid-playstation sends
+    # [0x31, seq << 4, 0x10, common...]; some userspace drivers send
+    # [0x31, 0x02, common...] with no separate tag byte.
+    return 2 if report[1] & 0x02 else 3
+
+
+def output_report_color(model: ControllerModel, report: bytes) -> tuple[int, int, int] | None:
+    """The lightbar color an output report sets, or None if it leaves the color alone."""
+    field = _lightbar_field(model, report) if report else None
+    if not field or not report[field[0]] & field[1]:
+        return None
+    return tuple(report[field[2] : field[2] + 3])
+
+
+def build_lightbar_report(
+    model: ControllerModel, bluetooth: bool, rgb: tuple[int, int, int], seq: int = 0
+) -> bytes | None:
+    """An output report that sets only the lightbar. None for models without one."""
+    if model in _DS4_MODELS:
+        buf = bytearray(78 if bluetooth else 32)
+        buf[0:2] = b"\x11\xc0" if bluetooth else b"\x05\x00"  # 0xC0: HID data with CRC
+    elif model in _DS5_MODELS:
+        buf = bytearray(78 if bluetooth else 63)
+        buf[0:3] = bytes((0x31, (seq & 0x0F) << 4, 0x10)) if bluetooth else b"\x02\x00\x00"
+    else:
+        return None
+    flag_byte, flag, offset = _lightbar_field(model, buf)
+    buf[flag_byte] = flag
+    buf[offset : offset + 3] = bytes(rgb)
+    return attach_bt_crc32(0xA2, bytes(buf[:-4])) if bluetooth else bytes(buf)
+
+
+def scale_color(rgb: tuple[int, int, int], scale: float) -> tuple[int, int, int]:
+    return tuple(int(v * max(0.0, min(1.0, scale))) for v in rgb)
+
+
 def transform_output_report(
     model: ControllerModel,
     report: bytes,
     *,
     lightbar_scale: float = 1.0,
+    lightbar_color: tuple[int, int, int] | None = None,
     suppress_rumble: bool = False,
     release_adaptive_triggers: bool = False,
 ) -> bytes:
-    """Apply power-saving transformations to a DS4/DualSense output report and recompute BT CRC32."""
-    if not report:
+    """Apply lightbar, rumble, and trigger settings to an output report; fix the Bluetooth CRC32.
+
+    `lightbar_color` replaces the color chosen by the game.
+    """
+    color = output_report_color(model, report)
+    field = _lightbar_field(model, report) if report else None
+    if not field:
         return report
 
-    scale = max(0.0, min(1.0, lightbar_scale))
     buf = bytearray(report)
+    if color is not None:
+        buf[field[2] : field[2] + 3] = bytes(scale_color(lightbar_color or color, lightbar_scale))
 
-    # DS4 Bluetooth output report 0x11 (78 bytes)
-    if model in (ControllerModel.DS4_V1, ControllerModel.DS4_V2) and buf[0] == 0x11 and len(buf) >= 78:
+    if model in _DS4_MODELS:
         if suppress_rumble:
-            buf[6] = 0  # right (weak) motor
-            buf[7] = 0  # left (strong) motor
-        buf[8] = int(buf[8] * scale)   # red
-        buf[9] = int(buf[9] * scale)   # green
-        buf[10] = int(buf[10] * scale) # blue
-        return attach_bt_crc32(0xA2, bytes(buf[:-4]))
-
-    # DualSense Bluetooth output report 0x31 (78 bytes)
-    if model in (ControllerModel.DUALSENSE, ControllerModel.DUALSENSE_EDGE) and buf[0] == 0x31 and len(buf) >= 78:
-        # Two layouts are in use. Linux hid-playstation sends
-        # [0x31, seq << 4, 0x10, common...]; some userspace drivers send
-        # [0x31, 0x02, common...] with no separate tag byte.
-        c = 2 if buf[1] & 0x02 else 3
+            motors = 6 if buf[0] == 0x11 else 4  # right (weak), left (strong)
+            buf[motors : motors + 2] = b"\0\0"
+    else:
         # common: +0 valid_flag0, +1 valid_flag1, +2/+3 right/left motor,
         # +10/+21 right/left trigger mode, +44..46 lightbar RGB
+        c = _ds5_bt_common(buf) if buf[0] == 0x31 else 1
         if suppress_rumble:
-            buf[c + 2] = 0
-            buf[c + 3] = 0
+            buf[c + 2 : c + 4] = b"\0\0"
         if release_adaptive_triggers:
             # 0x05 = reset/off; valid_flag0 bits 2 and 3 enable the trigger fields
             buf[c] |= 0x0C
             buf[c + 10] = 0x05
             buf[c + 21] = 0x05
-        if buf[c + 1] & 0x04:  # lightbar control enabled
-            for i in range(c + 44, c + 47):
-                buf[i] = int(buf[i] * scale)
-        return attach_bt_crc32(0xA2, bytes(buf[:-4]))
+        if lightbar_color is not None:
+            buf[c + 1] &= ~0x08  # "release LEDs" would drop our color
 
-    return report
+    if buf[0] in (0x11, 0x31):
+        return attach_bt_crc32(0xA2, bytes(buf[:-4]))
+    return bytes(buf)

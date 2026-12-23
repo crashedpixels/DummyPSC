@@ -1,0 +1,10 @@
+[Unit]
+Description=psctrl controller hiding (socket)
+
+[Socket]
+ListenSequentialPacket=/run/psctrl-hide.sock
+SocketGroup=input
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

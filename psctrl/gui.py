@@ -7,25 +7,32 @@ from contextlib import contextmanager
 import http.client
 import json
 import os
+from pathlib import Path
+import socket
 import sys
 import urllib.error
 import urllib.request
+import zlib
 
 from . import __version__
 
-from PyQt6.QtCore import QPointF, Qt, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtCore import QPointF, QRectF, QSocketNotifier, Qt, QTimer
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QColorDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QPushButton,
+    QScrollArea,
     QSlider,
+    QSystemTrayIcon,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -38,6 +45,9 @@ QMainWindow, QWidget {
     color: #eef1f7;
     font-family: "Noto Sans", "Inter", sans-serif;
     font-size: 13px;
+}
+QLabel, QCheckBox, QScrollArea, QWidget#Controls {
+    background-color: transparent;
 }
 QFrame#Card {
     background-color: #181b24;
@@ -179,19 +189,147 @@ class BatteryChartWidget(QWidget):
             painter.drawLine(pts[i], pts[i + 1])
 
 
+def app_icon() -> QIcon:
+    for name in ("psctrl", "input-gaming"):
+        icon = QIcon.fromTheme(name)
+        if not icon.isNull():
+            return icon
+    pixmap = QPixmap(64, 64)  # no icon theme: draw a simple gamepad
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#3b82f6"))
+    p.drawRoundedRect(QRectF(4, 16, 56, 32), 16, 16)
+    p.setBrush(QColor("#ffffff"))
+    p.drawRect(QRectF(13, 30, 14, 4))
+    p.drawRect(QRectF(18, 25, 4, 14))
+    p.drawEllipse(QRectF(38, 30, 7, 7))
+    p.drawEllipse(QRectF(46, 24, 7, 7))
+    p.end()
+    return QIcon(pixmap)
+
+
+class SingleInstance:
+    """Lets a second launch bring up the running window instead of opening another."""
+
+    def __init__(self, name: str) -> None:
+        self._path = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/psctrl-{os.getuid()}") / f"{name}.sock"
+        self._listener: socket.socket | None = None
+        self._notifier: QSocketNotifier | None = None
+
+    def show_running(self) -> bool:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
+            s.settimeout(5.0)  # the window may be waiting for the daemon
+            try:
+                s.connect(str(self._path))
+                # Wayland only lets us take focus with the token our launcher was given
+                s.send(b"show " + os.environ.get("XDG_ACTIVATION_TOKEN", "").encode())
+                return s.recv(8) == b"ok"
+            except OSError:
+                return False
+
+    def listen(self, on_show) -> None:
+        try:
+            self._path.parent.mkdir(mode=0o700, exist_ok=True)
+            self._path.unlink(missing_ok=True)
+            self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self._listener.bind(str(self._path))
+            self._listener.listen()
+        except OSError:
+            return  # only means a second launch opens a second window
+
+        def accept() -> None:
+            try:
+                conn, _ = self._listener.accept()
+                with conn:
+                    conn.settimeout(1.0)
+                    token = conn.recv(512).decode("utf-8", "replace").removeprefix("show").strip()
+                    conn.send(b"ok")
+            except OSError:
+                return
+            if token:
+                os.environ["XDG_ACTIVATION_TOKEN"] = token
+            on_show()
+
+        self._notifier = QSocketNotifier(self._listener.fileno(), QSocketNotifier.Type.Read)
+        self._notifier.activated.connect(accept)
+
+    def close(self) -> None:
+        if self._listener:
+            self._listener.close()
+            self._path.unlink(missing_ok=True)
+
+
 class PsctrlWindow(QMainWindow):
     def __init__(self, base_url: str) -> None:
         super().__init__()
         self.api = ApiClient(base_url)
         self._syncing = False
+        self._color = "#0000ff"  # what ticking the box starts with
+        self._quitting = False
         self.setWindowTitle("psctrl — PlayStation Power & Relay Monitor")
-        self.resize(960, 680)
+        self.resize(960, 800)
         self._build_ui()
+        self._build_tray()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1000)
         self.refresh()
+
+    def _build_tray(self) -> None:
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        menu = QMenu(self)
+        menu.addAction("Open psctrl", self.show_window)
+        self.act_battery = menu.addAction("Battery: —")
+        self.act_battery.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Disconnect Controller", self._disconnect_now)
+        menu.addAction("Quit", self.quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._tray_clicked)
+        self.tray.show()
+
+    def _tray_clicked(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason != QSystemTrayIcon.ActivationReason.Trigger:
+            return
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.show_window()
+
+    def show_window(self) -> None:
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.refresh()
+
+    def quit(self) -> None:
+        self._quitting = True
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        # Without a tray (e.g. plain GNOME) a hidden window could not be reached again
+        if self._quitting or not QSystemTrayIcon.isSystemTrayAvailable():
+            event.accept()
+            self.quit()
+            return
+        event.ignore()
+        self.hide()  # no notification: sending one blocks while the desktop is slow to take it
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self.timer_interval(1000)
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self.timer_interval(10000)  # only the tray's battery level is visible
+        super().hideEvent(event)
+
+    def timer_interval(self, ms: int) -> None:
+        if hasattr(self, "timer"):
+            self.timer.setInterval(ms)
 
     def _stat_card(self, label_text: str) -> tuple[QFrame, QLabel, QLabel]:
         frame = QFrame()
@@ -249,7 +387,18 @@ class PsctrlWindow(QMainWindow):
         # Left: controls
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
-        ctrl_lay = QVBoxLayout(ctrl_card)
+        ctrl_card.setMinimumWidth(480)
+        # Scrolls when the screen is too short for all the controls
+        card_lay = QVBoxLayout(ctrl_card)
+        card_lay.setContentsMargins(1, 1, 1, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        controls = QWidget()
+        controls.setObjectName("Controls")
+        scroll.setWidget(controls)
+        card_lay.addWidget(scroll)
+        ctrl_lay = QVBoxLayout(controls)
         ctrl_lay.setContentsMargins(16, 14, 16, 14)
         ctrl_lay.setSpacing(10)
 
@@ -270,6 +419,7 @@ class PsctrlWindow(QMainWindow):
 
         self.checks: dict[str, QCheckBox] = {}
         check_specs = [
+            ("hide_physical_controller", "Hide Real Controller From Steam and Games"),
             ("idle_disconnect_enabled", "Idle Auto-Disconnect (BlueZ power off)"),
             ("dim_on_low_battery", "Dim Lightbar on Low Battery (≤20%)"),
             ("lightbar_off_when_idle", "Turn Lightbar Off When Idle (60s)"),
@@ -285,6 +435,19 @@ class PsctrlWindow(QMainWindow):
             cb.toggled.connect(lambda checked, k=key: self._set_cfg({k: checked}))
             self.checks[key] = cb
             ctrl_lay.addWidget(cb)
+
+        color_row = QHBoxLayout()
+        self.chk_color = QCheckBox("Custom Lightbar Color")
+        self.chk_color.toggled.connect(lambda on: self._set_cfg({"lightbar_color": self._color if on else ""}))
+        self.btn_color = QPushButton()
+        self.btn_color.setFixedSize(72, 26)
+        self.btn_color.setToolTip("Choose the lightbar color")
+        self.btn_color.clicked.connect(self._pick_color)
+        self._show_color(False)
+        color_row.addWidget(self.chk_color)
+        color_row.addStretch()
+        color_row.addWidget(self.btn_color)
+        ctrl_lay.addLayout(color_row)
 
         grid = QGridLayout()
         self.sliders: dict[str, tuple[QSlider, QLabel, float, str]] = {}
@@ -373,6 +536,16 @@ class PsctrlWindow(QMainWindow):
         except urllib.error.URLError:
             pass
 
+    def _show_color(self, on: bool) -> None:
+        border = "#eef1f7" if on else "#2a2f3e"
+        self.btn_color.setStyleSheet(f"background-color: {self._color}; border: 1px solid {border}; padding: 0;")
+
+    def _pick_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self._color), self, "Lightbar Color")
+        if color.isValid():
+            self._color = color.name()
+            self._set_cfg({"lightbar_color": self._color})
+
     def _disconnect_now(self) -> None:
         try:
             self.api.post("/api/disconnect", {})
@@ -399,6 +572,7 @@ class PsctrlWindow(QMainWindow):
             d = self.api.get_status()
         except urllib.error.URLError as exc:
             self.lbl_badge.setText("DAEMON OFFLINE")
+            self._show_battery_in_tray(None)
             self.lbl_ctrl.setText(f"Cannot reach psctrld at {self.api.base_url} ({exc.reason})\n{SETUP_HINT}")
             return
 
@@ -408,6 +582,14 @@ class PsctrlWindow(QMainWindow):
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             self.lbl_badge.setText("INCOMPATIBLE DAEMON")
             self.lbl_ctrl.setText(f"Unexpected answer from psctrld ({exc!r})\n{SETUP_HINT}")
+
+    def _show_battery_in_tray(self, telemetry: dict | None) -> None:
+        pct = telemetry["battery_pct"] if telemetry else None
+        text = "psctrl service offline" if telemetry is None else "Battery: —" if pct is None else f"Battery: {pct}%"
+        if pct is not None and telemetry["charging"]:
+            text += " (charging)"
+        self.act_battery.setText(text)
+        self.tray.setToolTip(f"psctrl · {text}")
 
     def _show_status(self, d: dict) -> None:
         c = d.get("controller")
@@ -421,11 +603,18 @@ class PsctrlWindow(QMainWindow):
             if c
             else "No Sony controller connected"
         )
+        if d.get("physical_hidden"):
+            self.lbl_ctrl.setText(f"{self.lbl_ctrl.text()} · hidden from Steam")
+        elif d.get("hide_error"):
+            self.lbl_ctrl.setText(
+                f"{self.lbl_ctrl.text()}\nSteam can still see the real controller ({d['hide_error']}). {SETUP_HINT}"
+            )
         if d.get("version") != __version__:
             self.lbl_ctrl.setText(
                 f"{self.lbl_ctrl.text()}\nThe background service is a different version "
                 f"({d.get('version', 'older')}, this app is {__version__}). {SETUP_HINT}"
             )
+        self._show_battery_in_tray(t if c else {"battery_pct": None})
         self.val_bat.setText(f"{t['battery_pct']}%" if t["battery_pct"] is not None else "—")
         volts = f" · {t['voltage_mv'] / 1000:.2f} V" if t.get("voltage_mv") else ""
         self.sub_bat.setText(("Charging" if t["charging"] else "On battery") + volts)
@@ -447,6 +636,12 @@ class PsctrlWindow(QMainWindow):
                 if k not in cfg:
                     continue
                 cb.setChecked(bool(cfg[k]))
+            color = cfg.get("lightbar_color")
+            self.chk_color.setEnabled(color is not None)
+            self.btn_color.setEnabled(color is not None)
+            self.chk_color.setChecked(bool(color))
+            self._color = color or self._color
+            self._show_color(bool(color))
             for k, (sld, val_lbl, sc, unit) in self.sliders.items():
                 sld.setEnabled(k in cfg)
                 if k not in cfg:
@@ -458,6 +653,8 @@ class PsctrlWindow(QMainWindow):
         finally:
             self._syncing = False
 
+        if not self.isVisible() and self.timer.interval() > 1000:
+            return
         lines = [f"[{l['ts']}] {l['level'].upper():5s} {l['message']}" for l in d.get("logs", [])]
         self.log_box.setPlainText("\n".join(lines))
 
@@ -479,10 +676,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     app = QApplication(sys.argv)
+    app.setApplicationName("psctrl")
+    app.setDesktopFileName("psctrl-gui")
     app.setStyleSheet(DARK_QSS)
+    app.setQuitOnLastWindowClosed(False)  # closing hides to the tray; see closeEvent
+    instance = SingleInstance("psctrl-gui" + ("" if args.url == parser.get_default("url") else f"-{zlib.crc32(args.url.encode()):x}"))
+    if instance.show_running():
+        return 0
+    app.setWindowIcon(app_icon())
     win = PsctrlWindow(args.url)
+    # Do not hold up logging out
+    app.commitDataRequest.connect(lambda _session: setattr(win, "_quitting", True))
+    instance.listen(win.show_window)
     win.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        instance.close()
 
 
 if __name__ == "__main__":
