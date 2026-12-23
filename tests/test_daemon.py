@@ -143,6 +143,32 @@ class TestRelayLoop(unittest.TestCase):
         self.assertTrue(_wait(lambda: self.daemon.get_status()["physical_hidden"] and self.daemon.active_ctrl))
         self.assertEqual(hider.acquire.call_count, 2)
 
+    def test_slow_hiding_check_does_not_hold_up_the_relay(self):
+        hider = self.daemon._hider = mock.Mock(active=False)
+
+        def acquire():
+            hider.active = True
+
+        hider.acquire.side_effect = acquire
+        hider.open.side_effect = lambda _path: os.dup(self.dev.fileno())
+        looking, done = threading.Event(), threading.Event()
+        self.addCleanup(done.set)
+
+        def slow(_path):
+            looking.set()
+            done.wait(10)
+            return ["steam"]
+
+        with mock.patch.object(d, "other_holders", slow), mock.patch.object(d, "reachable_nodes", return_value=[]):
+            self.thread.start()
+            self.assertTrue(looking.wait(10))
+            before = self.daemon.policy.stats.input_packets
+            self.pad.send(self._idle_report())
+            self.assertTrue(_wait(lambda: self.daemon.policy.stats.input_packets > before))
+            done.set()
+            self.assertTrue(_wait(lambda: self.daemon.get_status()["hide_error"] == "steam still has it open"))
+        self.assertFalse(self.daemon.get_status()["physical_hidden"])
+
     def test_voltage_is_polled_and_gives_up_when_unsupported(self):
         with mock.patch.object(d, "VOLTAGE_POLL_SECONDS", 0.0), \
                 mock.patch.object(d, "read_battery_voltage", side_effect=[3800] + [None] * 9) as read:

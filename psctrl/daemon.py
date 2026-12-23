@@ -228,6 +228,7 @@ class RelayDaemon:
         self._failed_helper: tuple[int, int] | None = None
         self._next_helper_check: float = 0.0
         self._next_hide_check: float = 0.0
+        self._hide_checker: threading.Thread | None = None
         self._game_color: tuple[int, int, int] | None = None
         self._lightbar_sent: tuple[int, int, int] | None = None
         self._lightbar_resend: list[float] = []
@@ -556,11 +557,16 @@ class RelayDaemon:
             active = False
         self._hiding = active
 
-    def _check_hidden(self) -> None:
-        """Find out whether hiding really worked, instead of assuming it."""
+    def _start_hide_check(self) -> None:
+        """Looking through every program's open files is slow, so it must not hold up the relay."""
         ctrl = self.active_ctrl
-        if not ctrl or not self._hiding or self.simulate:
+        if not ctrl or not self._hiding or self.simulate or (self._hide_checker and self._hide_checker.is_alive()):
             return
+        self._hide_checker = threading.Thread(target=self._check_hidden, args=(ctrl,), daemon=True)
+        self._hide_checker.start()
+
+    def _check_hidden(self, ctrl: PhysicalController) -> None:
+        """Find out whether hiding really worked, instead of assuming it."""
         problems = []
         if nodes := reachable_nodes(ctrl.hidraw_path):
             problems.append(f"{', '.join(nodes)} can still be opened")
@@ -568,6 +574,8 @@ class RelayDaemon:
             problems.append(f"{', '.join(names)} still has it open")
         error = "; ".join(problems) or None
         with self.lock:
+            if ctrl is not self.active_ctrl or not self._hiding:
+                return  # it was unplugged, or hiding was turned off, while we looked
             if error and error != self._hide_error:
                 self.log("warn", f"Steam can still see the real controller: {error}")
             self._hide_error = error
@@ -749,7 +757,7 @@ class RelayDaemon:
             now_mono = time.monotonic()
             if now_mono >= self._next_hide_check:
                 self._next_hide_check = now_mono + 30.0
-                self._check_hidden()
+                self._start_hide_check()
             # Only fall back to sysfs when input reports carry no battery level: the
             # two sources round differently and would alternate in the history.
             ctrl = self.active_ctrl
