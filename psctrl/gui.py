@@ -6,9 +6,12 @@ import argparse
 from contextlib import contextmanager
 import http.client
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
+
+from . import __version__
 
 from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
@@ -81,6 +84,13 @@ QTextEdit {
     font-size: 11px;
 }
 """
+
+
+SETUP_HINT = (
+    f"To install or update it, run in a terminal:  \"{os.environ['APPIMAGE']}\" setup"
+    if os.environ.get("APPIMAGE")
+    else "Check it with:  systemctl --user status psctrl.service"
+)
 
 
 class ApiClient:
@@ -213,10 +223,11 @@ class PsctrlWindow(QMainWindow):
         title.setObjectName("Title")
         self.lbl_ctrl = QLabel("Connecting to psctrld…")
         self.lbl_ctrl.setObjectName("Muted")
+        self.lbl_ctrl.setWordWrap(True)
+        self.lbl_ctrl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title_box.addWidget(title)
         title_box.addWidget(self.lbl_ctrl)
-        hdr.addLayout(title_box)
-        hdr.addStretch()
+        hdr.addLayout(title_box, stretch=1)
         self.lbl_badge = QLabel("OFFLINE")
         hdr.addWidget(self.lbl_badge)
         outer.addLayout(hdr)
@@ -388,9 +399,17 @@ class PsctrlWindow(QMainWindow):
             d = self.api.get_status()
         except urllib.error.URLError as exc:
             self.lbl_badge.setText("DAEMON OFFLINE")
-            self.lbl_ctrl.setText(f"Cannot reach psctrld at {self.api.base_url} ({exc.reason})")
+            self.lbl_ctrl.setText(f"Cannot reach psctrld at {self.api.base_url} ({exc.reason})\n{SETUP_HINT}")
             return
 
+        # An exception in a Qt slot, or here on startup, closes the app without a word
+        try:
+            self._show_status(d)
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            self.lbl_badge.setText("INCOMPATIBLE DAEMON")
+            self.lbl_ctrl.setText(f"Unexpected answer from psctrld ({exc!r})\n{SETUP_HINT}")
+
+    def _show_status(self, d: dict) -> None:
         c = d.get("controller")
         t = d["telemetry"]
         cfg = d["config"]
@@ -402,6 +421,11 @@ class PsctrlWindow(QMainWindow):
             if c
             else "No Sony controller connected"
         )
+        if d.get("version") != __version__:
+            self.lbl_ctrl.setText(
+                f"{self.lbl_ctrl.text()}\nThe background service is a different version "
+                f"({d.get('version', 'older')}, this app is {__version__}). {SETUP_HINT}"
+            )
         self.val_bat.setText(f"{t['battery_pct']}%" if t["battery_pct"] is not None else "—")
         volts = f" · {t['voltage_mv'] / 1000:.2f} V" if t.get("voltage_mv") else ""
         self.sub_bat.setText(("Charging" if t["charging"] else "On battery") + volts)
@@ -419,8 +443,14 @@ class PsctrlWindow(QMainWindow):
             self.btn_sony.setChecked(cfg["output_mode"] == "sony")
             self.btn_xbox.setChecked(cfg["output_mode"] == "xbox")
             for k, cb in self.checks.items():
+                cb.setEnabled(k in cfg)  # an older daemon lacks newer settings
+                if k not in cfg:
+                    continue
                 cb.setChecked(bool(cfg[k]))
             for k, (sld, val_lbl, sc, unit) in self.sliders.items():
+                sld.setEnabled(k in cfg)
+                if k not in cfg:
+                    continue
                 if not sld.isSliderDown():
                     raw_val = cfg[k]
                     sld.setValue(int(round(raw_val / sc)))

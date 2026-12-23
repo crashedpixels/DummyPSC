@@ -18,6 +18,7 @@ import threading
 import time
 import tomllib
 
+from . import __version__
 from .battery import BatteryTracker, read_sysfs_battery
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
@@ -234,6 +235,7 @@ class RelayDaemon:
             rem_s = max(0.0, self.config.idle_timeout_seconds - idle_s) if self.config.idle_disconnect_enabled else None
             stats = self.policy.stats
             return {
+                "version": __version__,
                 "simulate": self.simulate,
                 "controller": ctrl,
                 "active_mode": self._active_mode,

@@ -9,9 +9,10 @@ export HOME="$(mktemp -d)"
 unset WAYLAND_DISPLAY
 
 "${APP}" --version
-"${APP}" daemon --simulate --port 18741 &
+setsid "${APP}" daemon --simulate --port 18741 &
 daemon=$!
-trap 'kill "${daemon}" 2>/dev/null || true' EXIT
+# The AppImage wrapper starts a child, so stop the whole process group
+trap 'kill -- "-${daemon}" 2>/dev/null || true' EXIT
 for _ in $(seq 60); do curl -fs "${URL}/api/status" >/dev/null && break; sleep 0.5; done
 
 curl -fs "${URL}/" | grep -q '<title>'
@@ -21,4 +22,26 @@ curl -fs "${URL}/" | grep -q '<title>'
 code=0
 timeout 15 xvfb-run -a "${APP}" gui --url "${URL}" || code=$?
 [[ "${code}" -eq 124 ]] || { echo "GUI exited early with ${code}" >&2; exit 1; }
+# Same against an older or foreign daemon, whose status lacks newer fields
+for status in '{"active_mode": "sony", "telemetry": {}, "config": {}}' '[]' 'not json'; do
+  python3 - "${status}" <<'PY' &
+import http.server, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = sys.argv[1].encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", 18742), Handler).serve_forever()
+PY
+  old=$!
+  sleep 1
+  code=0
+  timeout 8 xvfb-run -a "${APP}" gui --url http://127.0.0.1:18742 || code=$?
+  kill "${old}"
+  wait "${old}" 2>/dev/null || true
+  [[ "${code}" -eq 124 ]] || { echo "GUI exited early with ${code} on status: ${status}" >&2; exit 1; }
+done
 echo "Smoke test passed"
