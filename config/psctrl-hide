@@ -13,11 +13,14 @@ controller is re-registered with its driver, which closes it everywhere.
 Installed root-owned and started by psctrl-hide.socket. Standard library only.
 """
 
+import grp
 import os
 from pathlib import Path
+import pwd
 import re
 import select
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -26,7 +29,27 @@ FLAG = Path("/run/psctrl/hide")
 HID_DEVICES = Path("/sys/bus/hid/devices")
 HIDRAW = Path("/sys/class/hidraw")
 SONY_ID = re.compile(r"^HID_ID=[0-9A-F]{4}:0000054C:0000(0268|05C4|09CC|0BA0|0CE6|0DF2)$", re.M)
+SEAT = Path("/run/systemd/seats/seat0")
 GRACE_SECONDS = 3.0  # keep hiding across a psctrld restart
+retried: set[str] = set()
+
+
+def is_allowed(client: socket.socket) -> bool:
+    """Members of 'input', and whoever is logged in at the screen.
+
+    Looked up here and not left to the socket's permissions, because a process only
+    gets a newly added group after logging out completely.
+    """
+    _, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    try:
+        if uid == 0 or pwd.getpwuid(uid).pw_name in grp.getgrnam("input").gr_mem:
+            return True
+    except KeyError:
+        pass
+    try:
+        return f"ACTIVE_UID={uid}" in SEAT.read_text().splitlines()
+    except OSError:
+        return False
 
 
 def is_real_controller(device: Path) -> bool:
@@ -37,8 +60,36 @@ def is_real_controller(device: Path) -> bool:
     return bool(SONY_ID.search(uevent)) and "HID_PHYS=psctrl/uhid" not in uevent.splitlines()
 
 
-def reregister_controllers() -> None:
-    for device in sorted(HID_DEVICES.glob("*:054C:*")):
+def lock_nodes(device: Path) -> None:
+    """Make the controller root-only even if another udev rule opened it up again."""
+    nodes = [Path("/dev", p.name) for p in device.glob("hidraw/hidraw*")]
+    nodes += [Path("/dev/input", p.name) for p in device.glob("input/input*/*") if re.fullmatch(r"(event|js|mouse)\d+", p.name)]
+    for node in nodes:
+        try:
+            os.chown(node, 0, 0)
+            try:
+                os.removexattr(node, "system.posix_acl_access")
+            except OSError:
+                pass  # no ACL
+            os.chmod(node, 0o600)
+        except OSError as exc:
+            print(f"Could not lock {node}: {exc}", file=sys.stderr)
+
+
+def holders(node: str) -> list[str]:
+    """Names of the programs that have a device open."""
+    names = set()
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        try:
+            if os.readlink(fd) == node:
+                names.add((fd.parent.parent / "comm").read_text().strip())
+        except OSError:
+            continue
+    return sorted(names)
+
+
+def reregister_controllers(only: str | None = None) -> None:
+    for device in sorted(HID_DEVICES.glob(only or "*:054C:*")):
         if not is_real_controller(device):
             continue
         try:
@@ -58,6 +109,10 @@ def reregister_controllers() -> None:
         subprocess.run(["udevadm", "settle", "--timeout=5"], check=False)
     except OSError as exc:
         print(f"udevadm: {exc}", file=sys.stderr)
+    if FLAG.exists():
+        for device in HID_DEVICES.glob("*:054C:*"):
+            if is_real_controller(device):
+                lock_nodes(device)
 
 
 def hide() -> None:
@@ -80,6 +135,18 @@ def answer(client: socket.socket, name: str) -> None:
     if not re.fullmatch(r"hidraw\d+", name) or not is_real_controller(HIDRAW / name / "device"):
         client.send(b"error: not a PlayStation controller")
         return
+    device = (HIDRAW / name / "device").resolve()
+    lock_nodes(device)
+    others = holders(f"/dev/{name}")
+    if others and device.name not in retried:
+        # It was opened before it was locked. Once per controller, so this cannot go in circles
+        retried.add(device.name)
+        print(f"{', '.join(others)} had {name} open; re-registering it")
+        reregister_controllers(device.name)
+        client.send(b"error: closing it in other programs, trying again")
+        return
+    if others:
+        print(f"{', '.join(others)} still has {name} open", file=sys.stderr)
     try:
         fd = os.open(f"/dev/{name}", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
@@ -100,6 +167,10 @@ def serve(listener: socket.socket) -> None:
         for sock in readable:
             if sock is listener:
                 client, _ = listener.accept()
+                if not is_allowed(client):
+                    print("Refused a client that is not in 'input' or logged in at the screen", file=sys.stderr)
+                    client.close()
+                    continue
                 client.settimeout(2.0)
                 clients.append(client)
                 hide()

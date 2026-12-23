@@ -44,4 +44,17 @@ PY
   wait "${old}" 2>/dev/null || true
   [[ "${code}" -eq 124 ]] || { echo "GUI exited early with ${code} on status: ${status}" >&2; exit 1; }
 done
+# On its own, the app runs the daemon, replaces a leftover one, and stops it when it goes
+setsid "${APP}" daemon --simulate --port 8741 &
+trap 'kill -- "-${daemon}" "-$!" 2>/dev/null || true' EXIT
+for _ in $(seq 60); do curl -fs http://127.0.0.1:8741/api/status >/dev/null && break; sleep 0.5; done
+xvfb-run -a "${APP}" gui --simulate &
+app=$!
+for _ in $(seq 60); do pgrep -f 'psctrl daemon .*--stop-with-stdin' >/dev/null && break; sleep 0.5; done
+sleep 2
+curl -fs http://127.0.0.1:8741/api/status | grep -q '"simulate": true'
+pkill -KILL -f 'psctrl gui --simulate'  # even if it crashes
+sleep 3
+! curl -fs http://127.0.0.1:8741/api/status || { echo "The daemon outlived the app" >&2; exit 1; }
+wait "${app}" || true
 echo "Smoke test passed"

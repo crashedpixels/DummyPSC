@@ -317,7 +317,7 @@
       const colorEl = document.getElementById('lightbar_color');
       if (cfg.lightbar_color && document.activeElement !== colorEl) colorEl.value = cfg.lightbar_color;
       document.getElementById('hide-desc').textContent = d.hide_error
-        ? `Not working: ${d.hide_error}. Run setup or install.sh` : 'Steam and games only see the virtual one';
+        ? `Not working: ${d.hide_error}` : 'Steam and games only see the virtual one';
 
       ['hide_physical_controller','idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense','read_battery_voltage'].forEach(k => setChecked(k, cfg[k]));
       setRange('idle_timeout_seconds', 'lbl-timeout', cfg.idle_timeout_seconds);

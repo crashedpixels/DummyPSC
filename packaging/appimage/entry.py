@@ -20,10 +20,10 @@ def main() -> int:
         known = command in ("-h", "--help")
         print(
             "usage: psctrl.AppImage [gui|daemon|cli|setup|--version] [options]\n\n"
-            "  gui      desktop monitor (default)\n"
+            "  gui      desktop app; runs the relay while it is open (default)\n"
             "  daemon   controller relay; try 'daemon --simulate' without a controller\n"
             "  cli      command-line client, e.g. 'cli status'\n"
-            "  setup    install device permissions and the background service (uses sudo)",
+            "  setup    install device permissions, controller hiding, and the app menu entry (uses sudo)",
             file=sys.stdout if known else sys.stderr,
         )
         return 0 if known else 2
