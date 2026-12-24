@@ -142,6 +142,9 @@ python3 -m unittest discover -s tests -v
 Set the version in `psctrl/__init__.py`, `pyproject.toml`, and `PKGBUILD`, commit, then push a matching tag
 such as `v0.1.0`, or publish a release with that new tag on GitHub. GitHub Actions builds, tests, and publishes the AppImage.
 
+Describe the changes in `release-notes/<tag>.md`, such as `release-notes/v0.5.0.md`, and commit it before publishing. Leave
+the release's description empty: the build fills it in with the install steps and that file. A description you write yourself is kept.
+
 ## License
 
 GNU General Public License v3.0. See [LICENSE](LICENSE).

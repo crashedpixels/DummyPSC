@@ -54,6 +54,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7 # for release-notes; before the download, as it empties the folder
       - uses: actions/download-artifact@v8
         with:
           name: psctrl-appimage
@@ -64,20 +65,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<'EOF'
-          Download the AppImage, make it executable, and run its one-time setup:
+          Download the AppImage, make it executable and open it:
 
           ```bash
           chmod +x psctrl-*.AppImage
-          ./psctrl-*.AppImage setup
+          ./psctrl-*.AppImage
           ```
 
-          Setup installs device permissions and the background service, and asks for your sudo password. Log out and back in once afterwards.
+          Click **Set Up** in the window if it's shown, and enter your password. That's needed once, and again after some updates.
           EOF
+          notes="release-notes/${GITHUB_REF_NAME}.md"
+          options=(--generate-notes)
+          if [ -f "$notes" ]; then { echo; cat "$notes"; } >> notes.md; options=(); fi
           # The release already exists when the tag was created from GitHub's release page
           if body="$(gh release view "${GITHUB_REF_NAME}" --json body --jq .body 2>/dev/null)"; then
             gh release upload "${GITHUB_REF_NAME}" --clobber dist/*
             [ -n "${body}" ] || gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
           else
             gh release create "${GITHUB_REF_NAME}" --verify-tag --title "psctrl ${GITHUB_REF_NAME}" \
-              --notes-file notes.md --generate-notes dist/*
+              --notes-file notes.md "${options[@]}" dist/*
           fi
