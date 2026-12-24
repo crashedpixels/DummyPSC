@@ -116,12 +116,15 @@ real controller are saved there for you.
 
 [DummyLauncher](https://github.com/crashedpixels/DummyLauncher) can switch the controller to Sony or Xbox mode and set a lightbar color for each game, and puts your settings back afterwards.
 
+[DummyTuber](https://github.com/crashedpixels/Dummytuber) can show your avatar holding a controller that moves with yours, and rumble or flash the controller on stream events. While DummyPSC runs, any program on this PC can read which controller buttons are pressed (`GET /api/input`); other devices and websites can't.
+
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, and `.desktop` launcher.
 - `psctrl/gui.py` — Native PyQt6 desktop GUI (`psctrl-gui`) with live telemetry cards, Sony/Xbox switcher, sliders/toggles, and event log.
 - `psctrl/web/index.html` — Lightweight browser monitor served by `psctrld`.
 - `psctrl/combos.py` — Button combinations for other apps (`GET /api/combos`).
+- `psctrl/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).
 - `psctrl/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
 - `psctrl/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
 - `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.

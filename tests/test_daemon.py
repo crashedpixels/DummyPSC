@@ -121,6 +121,36 @@ class TestRelayLoop(unittest.TestCase):
         time.sleep(0.4)
         self.assertEqual(self._pad_colors()[-1], (0, 0, 0))
 
+    def test_effect_rumbles_and_flashes_then_puts_things_back(self):
+        self.daemon.config.read_battery_voltage = False
+        self.daemon.config.lightbar_brightness_pct = 100
+        self.daemon.config.lightbar_color = "#0000ff"
+        self.assertFalse(self.daemon.play_effect({"rumble": 50})["ok"])  # nothing connected
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.assertTrue(self.daemon.play_effect({"rumble": 100, "flash": "#ff0000", "seconds": 0.6})["ok"])
+        time.sleep(1.2)
+        self.pad.setblocking(False)
+        colors, motors = [], []
+        while True:
+            try:
+                raw = self.pad.recv(256)
+            except BlockingIOError:
+                break
+            if (color := output_report_color(ControllerModel.DUALSENSE, raw)) is not None:
+                colors.append(color)
+            elif raw[3] & 0x03:
+                motors.append(tuple(raw[5:7]))
+        self.assertEqual(motors, [(255, 255), (0, 0)])
+        self.assertIn((255, 0, 0), colors)
+        self.assertEqual(colors[-1], (0, 0, 255))
+        self.assertEqual(self.daemon.config.lightbar_color, "#0000ff")
+        self.daemon.config.suppress_rumble = True
+        self.assertFalse(self.daemon.play_effect({"rumble": 50})["ok"])
+        for bad in ({}, {"rumble": 101}, {"flash": "red"}, {"rumble": 5, "seconds": 60}):
+            with self.assertRaises(ValueError):
+                self.daemon.play_effect(bad)
+
     def test_missing_hide_helper_does_not_interrupt_play(self):
         with mock.patch.object(d, "HIDE_RETRY_SECONDS", 0.0):
             self.thread.start()
@@ -241,6 +271,26 @@ class TestHttpApi(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.daemon.battery.close()
+
+    def test_live_input(self):
+        self.daemon.live_input.update(UnifiedState(lx=0.5, cross=True))
+        with urllib.request.urlopen(self.base + "/api/input", timeout=5) as resp:
+            def event():
+                line = resp.readline()
+                resp.readline()
+                return json.loads(line.removeprefix(b"data: "))
+
+            first = event()
+            self.assertEqual((first["connected"], first["lx"], first["buttons"]), (True, 0.5, ["cross"]))
+            self.daemon.live_input.update(UnifiedState(r2=1.0, dpad_y=-1))
+            second = event()
+            self.assertEqual((second["r2"], second["buttons"]), (1.0, ["up"]))
+            self.daemon.live_input.update(None)
+            self.assertEqual(event(), {"connected": False})
+        self.assertTrue(_wait(lambda: self.daemon.live_input.update(None) or not self.daemon.live_input._listeners, 12))
+        other = urllib.request.Request(self.base + "/api/input", headers={"Host": "evil.example"})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(other, timeout=5)
 
     def test_combos(self):
         self.daemon.combos.update(UnifiedState(ps=True))

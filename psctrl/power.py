@@ -178,6 +178,9 @@ class PowerPolicy:
             return min(base, 0.15)
         return base
 
+    def forget_last_output(self) -> None:
+        self._last_output_payload = None
+
     def should_send_output(self, payload: bytes, now: float | None = None) -> bool:
         """Apply deduplication and TX rate limiting to outbound HID reports."""
         ts = time.monotonic() if now is None else now

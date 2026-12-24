@@ -77,6 +77,18 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(out[2], 0x10)  # tag untouched
         self.assertEqual(out[3], 0x0C)  # trigger-enable bits
 
+    def test_rumble_adds_to_the_games(self):
+        for model, usb, bt in ((ControllerModel.DS4_V2, 4, 6), (ControllerModel.DUALSENSE, 3, 5)):
+            for bluetooth, motors in ((False, usb), (True, bt)):
+                game = protocol.build_rumble_report(model, bluetooth, 90)
+                self.assertEqual(game[motors:motors + 2], bytes((90, 90)))
+                out = transform_output_report(model, game, rumble=200)
+                self.assertEqual(out[motors:motors + 2], bytes((200, 200)))
+                self.assertEqual(transform_output_report(model, game, rumble=40), game)
+                self.assertTrue(not bluetooth or verify_bt_crc32(0xA2, out))
+                color = protocol.build_lightbar_report(model, bluetooth, (1, 2, 3))
+                self.assertEqual(transform_output_report(model, color, rumble=200)[motors:motors + 2], bytes((200, 200)))
+
     def test_transform_dualsense_output_without_tag_byte(self):
         buf = bytearray(74)
         buf[0], buf[1] = 0x31, 0x02

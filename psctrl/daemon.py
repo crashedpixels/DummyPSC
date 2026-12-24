@@ -24,6 +24,7 @@ from . import __version__
 from .battery import BatteryTracker, read_sysfs_battery
 from .combos import ComboWatcher
 from .hiding import ControllerHider, other_holders, reachable_nodes
+from .live_input import InputWatcher
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
     ControllerModel,
@@ -32,6 +33,7 @@ from .protocol import (
     UnifiedState,
     build_battery_voltage_request,
     build_lightbar_report,
+    build_rumble_report,
     identify_sony_model,
     mask_input_imu,
     output_report_color,
@@ -236,6 +238,10 @@ class RelayDaemon:
         self._lightbar_sent: tuple[int, int, int] | None = None
         self._lightbar_resend: list[float] = []
         self._lightbar_seq: int = 0
+        self.live_input = InputWatcher()
+        self._flash: tuple[tuple[int, int, int], float] | None = None  # color, when it ends
+        self._rumble: tuple[int, float] | None = None  # strength 0-255, when it ends
+        self._rumble_sent = 0
 
         self.log("info", "psctrld initialized" + (" (simulation mode)" if simulate else ""))
 
@@ -393,6 +399,64 @@ class RelayDaemon:
                 self._teardown_hardware_locked()
         return {"ok": ok, "message": msg}
 
+    def play_effect(self, body: dict) -> dict:
+        """Rumble and/or flash the lightbar for a moment. Nothing is saved, and it stops by itself."""
+        seconds = float(body.get("seconds", 1))
+        if not 0 < seconds <= 10:
+            raise ValueError("seconds must be above 0 and at most 10")
+        strength = float(body.get("rumble") or 0)
+        if not 0 <= strength <= 100:
+            raise ValueError("rumble must be 0 to 100")
+        color = body.get("flash") or ""
+        if not isinstance(color, str) or (color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+            raise ValueError("flash must be a color such as #ff0000")
+        if not strength and not color:
+            raise ValueError("Nothing to do: give rumble, flash or both")
+        with self.lock:
+            if not self.active_ctrl:
+                return {"ok": False, "message": "No controller connected"}
+            if strength and self.config.suppress_rumble and not color:
+                return {"ok": False, "message": "Rumble is switched off in DummyPSC"}
+            until = time.monotonic() + seconds
+            if color:
+                self._flash = (parse_color(color), until)
+            if strength and not self.config.suppress_rumble:
+                self._rumble = (round(strength * 2.55), until)
+            if self.simulate:
+                self.log("info", f"[SIM] Effect: rumble {strength:g}%, flash {color or 'none'}, {seconds:g} s")
+        return {"ok": True, "message": "Playing on the controller"}
+
+    def _flash_color_locked(self) -> tuple[int, int, int] | None:
+        """The color a flash wants right now: on and off twice a second. None when there's no flash."""
+        if not self._flash:
+            return None
+        color, until = self._flash
+        left = until - time.monotonic()
+        if left <= 0:
+            self._flash = None
+            return None
+        # Not dimmed when idle: that's when you'd be reading chat
+        return scale_color(color, self.config.lightbar_brightness_pct / 100) if int(left * 4) % 2 == 0 else (0, 0, 0)
+
+    def _update_rumble_locked(self) -> None:
+        ctrl = self.active_ctrl
+        if not ctrl or self._phys_fd < 0:
+            return
+        if self._rumble and (self._rumble[1] <= time.monotonic() or self.config.suppress_rumble):
+            self._rumble = None
+        strength = self._rumble[0] if self._rumble else 0
+        if strength == self._rumble_sent:
+            return
+        self._rumble_sent = strength
+        self._lightbar_seq += 1
+        report = build_rumble_report(ctrl.model, ctrl.bus == BUS_BLUETOOTH, strength, self._lightbar_seq)
+        if report:
+            self.policy.forget_last_output()  # the game's next report counts, even if it's the same as before
+            try:
+                os.write(self._phys_fd, report)
+            except OSError:
+                pass
+
     def _switch_output_mode_locked(self, mode: str) -> None:
         self._active_mode = mode
         if self.simulate or not self.active_ctrl:
@@ -448,6 +512,9 @@ class RelayDaemon:
             self._phys_fd = -1
         self.active_ctrl = None
         self._last_state = None
+        self.live_input.update(None)
+        self._flash = self._rumble = None
+        self._rumble_sent = 0
         self._game_color = None
         self._lightbar_sent = None
         self._voltage_mv = None
@@ -508,6 +575,7 @@ class RelayDaemon:
                     charging=False,
                 )
                 self.policy.record_input(state)
+                self.live_input.update(state)
                 if tick % 100 == 0:
                     self.battery.record(
                         mac="A4:AE:12:4C:9B:02",
@@ -590,9 +658,12 @@ class RelayDaemon:
         """
         ctrl = self.active_ctrl
         base = parse_color(self.config.lightbar_color) or self._game_color
-        if not ctrl or self._phys_fd < 0 or base is None:
+        flashing = self._flash is not None
+        flash = self._flash_color_locked()
+        if not ctrl or self._phys_fd < 0 or (base is None and not flashing):
             return
-        color = scale_color(base, self.policy.effective_lightbar_scale())
+        # Nobody has said a color yet: after a flash, go back to the usual blue
+        color = flash or scale_color(base or (0, 0, 64), self.policy.effective_lightbar_scale())
         now = time.monotonic()
         due = [t for t in self._lightbar_resend if t <= now]
         if color == self._lightbar_sent and not due:
@@ -692,6 +763,8 @@ class RelayDaemon:
                         idle_fired = self.policy.record_input(state)
                         self.combos.update(state)
                         self._last_state = state
+                        if state is not None:
+                            self.live_input.update(state)
                         if state is not None and state.battery_pct is not None:
                             self.battery.record(
                                 mac=self.active_ctrl.uniq,
@@ -718,13 +791,15 @@ class RelayDaemon:
                     for ev_kind, payload in self._uhid.read_events():
                         if ev_kind == "output":
                             game_color = output_report_color(self.active_ctrl.model, payload)
+                            flash = self._flash_color_locked()
                             transformed = transform_output_report(
                                 self.active_ctrl.model,
                                 payload,
-                                lightbar_scale=self.policy.effective_lightbar_scale(),
-                                lightbar_color=parse_color(self.config.lightbar_color),
+                                lightbar_scale=1.0 if flash else self.policy.effective_lightbar_scale(),
+                                lightbar_color=flash or parse_color(self.config.lightbar_color),
                                 suppress_rumble=self.config.suppress_rumble,
                                 release_adaptive_triggers=self.config.release_adaptive_triggers,
+                                rumble=self._rumble[0] if self._rumble else 0,
                             )
                             if game_color is not None:
                                 self._game_color = game_color
@@ -758,6 +833,7 @@ class RelayDaemon:
                     except OSError:
                         pass
                 self._update_lightbar_locked()
+                self._update_rumble_locked()
 
             now_mono = time.monotonic()
             if now_mono >= self._next_hide_check:
@@ -826,6 +902,9 @@ def make_http_handler(daemon: RelayDaemon):
                 after = self.path.partition("after=")[2].split("&", 1)[0]
                 self._send_json(200, daemon.combos.wait(int(after) if after.isdigit() else None, COMBO_WAIT_SECONDS))
                 return
+            if self.path == "/api/input":
+                self._stream_input()
+                return
             if self.path.startswith("/api/battery"):
                 limit = 120
                 if "limit=" in self.path:
@@ -836,6 +915,25 @@ def make_http_handler(daemon: RelayDaemon):
                 self._send_json(200, daemon.get_battery(limit=limit))
                 return
             self._send_json(404, {"error": "Not found"})
+
+        def _stream_input(self) -> None:
+            """What's pressed right now, as server-sent events, until the listener leaves."""
+            # A website could point its own name at this PC; it must not get to read what you press
+            if self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+                self._send_json(403, {"error": "Refused"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            changes = daemon.live_input.changes()
+            try:
+                for change in changes:
+                    self.wfile.write(b": \n\n" if change is None else b"data: " + json.dumps(change).encode() + b"\n\n")
+            except OSError:
+                pass
+            finally:
+                changes.close()
 
         def do_POST(self) -> None:  # noqa: N802
             # Browsers send Origin on cross-site POSTs; don't let other sites drive the API
@@ -858,6 +956,12 @@ def make_http_handler(daemon: RelayDaemon):
                 try:
                     self._send_json(200, daemon.update_config(body))
                 except (TypeError, ValueError, OverflowError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if self.path == "/api/effect":
+                try:
+                    self._send_json(200, daemon.play_effect(body))
+                except (TypeError, ValueError) as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
             if self.path == "/api/disconnect":

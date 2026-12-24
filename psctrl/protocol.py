@@ -425,10 +425,8 @@ def output_report_color(model: ControllerModel, report: bytes) -> tuple[int, int
     return tuple(report[field[2] : field[2] + 3])
 
 
-def build_lightbar_report(
-    model: ControllerModel, bluetooth: bool, rgb: tuple[int, int, int], seq: int = 0
-) -> bytes | None:
-    """An output report that sets only the lightbar. None for models without one."""
+def _output_report(model: ControllerModel, bluetooth: bool, seq: int) -> bytearray | None:
+    """An output report that changes nothing yet. None for models without a lightbar."""
     if model in _DS4_MODELS:
         buf = bytearray(78 if bluetooth else 32)
         buf[0:2] = b"\x11\xc0" if bluetooth else b"\x05\x00"  # 0xC0: HID data with CRC
@@ -437,10 +435,43 @@ def build_lightbar_report(
         buf[0:3] = bytes((0x31, (seq & 0x0F) << 4, 0x10)) if bluetooth else b"\x02\x00\x00"
     else:
         return None
+    return buf
+
+
+def _seal(buf: bytearray) -> bytes:
+    return attach_bt_crc32(0xA2, bytes(buf[:-4])) if buf[0] in (0x11, 0x31) else bytes(buf)
+
+
+def build_lightbar_report(
+    model: ControllerModel, bluetooth: bool, rgb: tuple[int, int, int], seq: int = 0
+) -> bytes | None:
+    """An output report that sets only the lightbar. None for models without one."""
+    buf = _output_report(model, bluetooth, seq)
+    if buf is None:
+        return None
     flag_byte, flag, offset = _lightbar_field(model, buf)
     buf[flag_byte] = flag
     buf[offset : offset + 3] = bytes(rgb)
-    return attach_bt_crc32(0xA2, bytes(buf[:-4])) if bluetooth else bytes(buf)
+    return _seal(buf)
+
+
+def _motor_field(model: ControllerModel, buf: bytes) -> tuple[int, int, int]:
+    """(flag byte, flag bits, offset of the right and left motor) of an output report."""
+    if model in _DS4_MODELS:
+        return (3, 0x01, 6) if buf[0] == 0x11 else (1, 0x01, 4)
+    c = _ds5_bt_common(buf) if buf[0] == 0x31 else 1
+    return c, 0x03, c + 2
+
+
+def build_rumble_report(model: ControllerModel, bluetooth: bool, strength: int, seq: int = 0) -> bytes | None:
+    """An output report that sets only the rumble motors (0-255). None for models we can't rumble."""
+    buf = _output_report(model, bluetooth, seq)
+    if buf is None:
+        return None
+    flag_byte, flags, offset = _motor_field(model, buf)
+    buf[flag_byte] = flags
+    buf[offset : offset + 2] = bytes((strength, strength))
+    return _seal(buf)
 
 
 def scale_color(rgb: tuple[int, int, int], scale: float) -> tuple[int, int, int]:
@@ -455,10 +486,11 @@ def transform_output_report(
     lightbar_color: tuple[int, int, int] | None = None,
     suppress_rumble: bool = False,
     release_adaptive_triggers: bool = False,
+    rumble: int = 0,
 ) -> bytes:
     """Apply lightbar, rumble, and trigger settings to an output report; fix the Bluetooth CRC32.
 
-    `lightbar_color` replaces the color chosen by the game.
+    `lightbar_color` replaces the color chosen by the game. `rumble` (0-255) is the least it rumbles.
     """
     color = output_report_color(model, report)
     field = _lightbar_field(model, report) if report else None
@@ -469,16 +501,18 @@ def transform_output_report(
     if color is not None:
         buf[field[2] : field[2] + 3] = bytes(scale_color(lightbar_color or color, lightbar_scale))
 
-    if model in _DS4_MODELS:
-        if suppress_rumble:
-            motors = 6 if buf[0] == 0x11 else 4  # right (weak), left (strong)
-            buf[motors : motors + 2] = b"\0\0"
-    else:
+    flag_byte, flags, motors = _motor_field(model, buf)
+    if suppress_rumble:
+        buf[motors : motors + 2] = b"\0\0"
+    elif rumble:
+        game = buf[motors : motors + 2] if buf[flag_byte] & 0x01 else b"\0\0"
+        buf[motors : motors + 2] = bytes(max(rumble, m) for m in game)
+        buf[flag_byte] |= flags
+
+    if model in _DS5_MODELS:
         # common: +0 valid_flag0, +1 valid_flag1, +2/+3 right/left motor,
         # +10/+21 right/left trigger mode, +44..46 lightbar RGB
         c = _ds5_bt_common(buf) if buf[0] == 0x31 else 1
-        if suppress_rumble:
-            buf[c + 2 : c + 4] = b"\0\0"
         if release_adaptive_triggers:
             # 0x05 = reset/off; valid_flag0 bits 2 and 3 enable the trigger fields
             buf[c] |= 0x0C
@@ -487,6 +521,4 @@ def transform_output_report(
         if lightbar_color is not None:
             buf[c + 1] &= ~0x08  # "release LEDs" would drop our color
 
-    if buf[0] in (0x11, 0x31):
-        return attach_bt_crc32(0xA2, bytes(buf[:-4]))
-    return bytes(buf)
+    return _seal(buf)
