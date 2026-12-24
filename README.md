@@ -134,7 +134,7 @@ real controller are saved there for you.
 
 [DummyLauncher](https://github.com/crashedpixels/DummyLauncher) can switch the controller to Sony or Xbox mode and set a lightbar color for each game, and puts your settings back afterwards.
 
-[DummyTuber](https://github.com/crashedpixels/Dummytuber) can show your avatar holding a controller that moves with yours, and rumble or flash the controller on stream events. While DummyPSC runs, any program on this PC can read which controller buttons are pressed (`GET /api/input`); other devices and websites can't.
+[DummyTuber](https://github.com/crashedpixels/Dummytuber) can show your avatar holding a controller that moves with yours and has your lightbar color, and rumble or flash the controller on stream events. While DummyPSC runs, any program on this PC can read which controller buttons are pressed and the lightbar color (`GET /api/input`); other devices and websites can't.
 
 ## Project Structure
 

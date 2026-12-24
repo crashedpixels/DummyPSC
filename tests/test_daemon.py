@@ -120,6 +120,20 @@ class TestRelayLoop(unittest.TestCase):
             self.game.send(b"x")
             self.assertEqual(strength(), wanted)
 
+    def test_others_see_the_lightbar_color_at_full_brightness(self):
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        seen = self.daemon.live_input
+        self.assertIsNone(seen.lightbar)
+        self.daemon.update_config({"lightbar_color": "#ff8800", "lightbar_brightness_pct": 10})
+        self.assertTrue(_wait(lambda: seen.lightbar == (255, 136, 0)))
+        seen.update(UnifiedState(), "dualsense")
+        self.assertEqual(next(seen.changes())["lightbar"], "#ff8800")
+        self.daemon.play_effect({"flash": "#0000ff", "seconds": 1})
+        self.assertTrue(_wait(lambda: seen.lightbar == (0, 0, 255)))
+        self.assertTrue(_wait(lambda: seen.lightbar == (0, 0, 0)))
+        self.assertTrue(_wait(lambda: seen.lightbar == (255, 136, 0)))
+
     def test_an_xbox_controller_is_taken_over(self):
         ctrl = d.PhysicalController("/dev/fake", "Xbox", 0x045E, 0x0B12, ControllerModel.XBOX, "AA:BB", d.BUS_BLUETOOTH, b"")
         self.daemon.config.output_mode = self.daemon._active_mode = "sony"

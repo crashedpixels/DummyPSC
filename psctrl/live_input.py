@@ -16,11 +16,12 @@ MAX_PER_SECOND = 60
 KEEPALIVE_SECONDS = 5.0
 
 
-def snapshot(state: UnifiedState | None, model: str = "") -> dict:
+def snapshot(state: UnifiedState | None, model: str = "", lightbar: tuple[int, int, int] | None = None) -> dict:
     if state is None:
         return {"connected": False}
     axes = {name: round(getattr(state, name), 2) for name in ("lx", "ly", "rx", "ry", "l2", "r2")}
-    return {"connected": True, "model": model, **axes, "buttons": sorted(pressed_buttons(state))}
+    return {"connected": True, "model": model, **axes, "buttons": sorted(pressed_buttons(state)),
+            "lightbar": "#%02x%02x%02x" % lightbar if lightbar else None}
 
 
 class InputWatcher:
@@ -31,6 +32,7 @@ class InputWatcher:
         self._state: UnifiedState | None = None
         self._model = ""
         self._listeners = 0
+        self.lightbar: tuple[int, int, int] | None = None  # its color at full brightness; None: nobody said one
 
     def update(self, state: UnifiedState | None, model: str = "") -> None:
         self._state, self._model = state, model
@@ -45,7 +47,7 @@ class InputWatcher:
         try:
             last, said = None, 0.0
             while True:
-                now = snapshot(self._state, self._model)
+                now = snapshot(self._state, self._model, self.lightbar)
                 if now != last:
                     last, said = now, time.monotonic()
                     yield now

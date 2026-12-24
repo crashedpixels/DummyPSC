@@ -685,6 +685,8 @@ class RelayDaemon:
         base = parse_color(self.config.lightbar_color) or self._game_color
         flashing = self._flash is not None
         flash = self._flash_color_locked()
+        # Others get to see the color itself, however dim the real one is
+        self.live_input.lightbar = (self._flash[0] if any(flash) else (0, 0, 0)) if flash and self._flash else base
         if not ctrl or self._phys_fd < 0 or (base is None and not flashing):
             return
         # Nobody has said a color yet: after a flash, go back to the usual blue
