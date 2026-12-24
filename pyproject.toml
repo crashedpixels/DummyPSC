@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "psctrl"
-version = "0.6.0"
+version = "0.7.0"
 description = "Linux PlayStation, Xbox and Switch Pro controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and desktop GUI"
 requires-python = ">=3.11"
 readme = "README.md"
