@@ -575,7 +575,7 @@ class RelayDaemon:
                     charging=False,
                 )
                 self.policy.record_input(state)
-                self.live_input.update(state)
+                self.live_input.update(state, "dualsense")
                 if tick % 100 == 0:
                     self.battery.record(
                         mac="A4:AE:12:4C:9B:02",
@@ -764,7 +764,7 @@ class RelayDaemon:
                         self.combos.update(state)
                         self._last_state = state
                         if state is not None:
-                            self.live_input.update(state)
+                            self.live_input.update(state, self.active_ctrl.model.value)
                         if state is not None and state.battery_pct is not None:
                             self.battery.record(
                                 mac=self.active_ctrl.uniq,

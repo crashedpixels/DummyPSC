@@ -16,11 +16,11 @@ MAX_PER_SECOND = 60
 KEEPALIVE_SECONDS = 5.0
 
 
-def snapshot(state: UnifiedState | None) -> dict:
+def snapshot(state: UnifiedState | None, model: str = "") -> dict:
     if state is None:
         return {"connected": False}
     axes = {name: round(getattr(state, name), 2) for name in ("lx", "ly", "rx", "ry", "l2", "r2")}
-    return {"connected": True, **axes, "buttons": sorted(pressed_buttons(state))}
+    return {"connected": True, "model": model, **axes, "buttons": sorted(pressed_buttons(state))}
 
 
 class InputWatcher:
@@ -29,10 +29,11 @@ class InputWatcher:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._state: UnifiedState | None = None
+        self._model = ""
         self._listeners = 0
 
-    def update(self, state: UnifiedState | None) -> None:
-        self._state = state
+    def update(self, state: UnifiedState | None, model: str = "") -> None:
+        self._state, self._model = state, model
         if self._listeners:
             with self._changed:
                 self._changed.notify_all()
@@ -44,7 +45,7 @@ class InputWatcher:
         try:
             last, said = None, 0.0
             while True:
-                now = snapshot(self._state)
+                now = snapshot(self._state, self._model)
                 if now != last:
                     last, said = now, time.monotonic()
                     yield now

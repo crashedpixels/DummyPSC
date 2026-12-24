@@ -273,7 +273,7 @@ class TestHttpApi(unittest.TestCase):
         self.daemon.battery.close()
 
     def test_live_input(self):
-        self.daemon.live_input.update(UnifiedState(lx=0.5, cross=True))
+        self.daemon.live_input.update(UnifiedState(lx=0.5, cross=True), "ds4_v2")
         with urllib.request.urlopen(self.base + "/api/input", timeout=5) as resp:
             def event():
                 line = resp.readline()
@@ -281,7 +281,7 @@ class TestHttpApi(unittest.TestCase):
                 return json.loads(line.removeprefix(b"data: "))
 
             first = event()
-            self.assertEqual((first["connected"], first["lx"], first["buttons"]), (True, 0.5, ["cross"]))
+            self.assertEqual((first["connected"], first["model"], first["lx"], first["buttons"]), (True, "ds4_v2", 0.5, ["cross"]))
             self.daemon.live_input.update(UnifiedState(r2=1.0, dpad_y=-1))
             second = event()
             self.assertEqual((second["r2"], second["buttons"]), (1.0, ["up"]))
