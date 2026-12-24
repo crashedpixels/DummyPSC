@@ -283,7 +283,7 @@ class PsctrlWindow(QMainWindow):
         self._syncing = False
         self._color = "#0000ff"  # what ticking the box starts with
         self._quitting = False
-        self.setWindowTitle("psctrl — PlayStation Power & Relay Monitor")
+        self.setWindowTitle("psctrl — Controller Power & Relay Monitor")
         self.resize(960, 800)
         self._build_ui()
         self._build_tray()
@@ -458,7 +458,7 @@ class PsctrlWindow(QMainWindow):
         # Header
         hdr = QHBoxLayout()
         title_box = QVBoxLayout()
-        title = QLabel("psctrl — PlayStation Power & Relay Monitor")
+        title = QLabel("psctrl — Controller Power & Relay Monitor")
         title.setObjectName("Title")
         self.lbl_ctrl = QLabel("Connecting to psctrld…")
         self.lbl_ctrl.setObjectName("Muted")
@@ -530,6 +530,7 @@ class PsctrlWindow(QMainWindow):
             ("suppress_rumble", "Suppress Rumble / Haptics"),
             ("release_adaptive_triggers", "Release Adaptive Trigger Holding Torque"),
             ("spoof_edge_as_dualsense", "Spoof DualSense Edge as Standard DS5"),
+            ("switch_buttons_by_label", "Switch Pro: Go by the Letters (A Is A)"),
             ("read_battery_voltage", "Read Battery Voltage (DualSense, once a minute)"),
         ]
         for key, label in check_specs:

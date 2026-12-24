@@ -11,20 +11,21 @@ import socket
 SOCKET_PATH = "/run/psctrl-hide.sock"
 
 
-def reachable_nodes(hidraw_path: str) -> list[str]:
-    """Device nodes of a controller that this user, and so Steam, can still open."""
-    device = Path("/sys/class/hidraw", os.path.basename(hidraw_path), "device")
+def reachable_nodes(path: str) -> list[str]:
+    """Device nodes of a controller that this user, and so Steam, can still open. `path` is one of them."""
+    name = os.path.basename(path)
+    device = Path("/sys/class/input", name, "device", "device") if name.startswith("event") else Path("/sys/class/hidraw", name, "device")
     nodes = [Path("/dev", p.name) for p in device.glob("hidraw/hidraw*")]
     nodes += [Path("/dev/input", p.name) for p in device.glob("input/input*/*") if re.fullmatch(r"(event|js)\d+", p.name)]
     return sorted(str(n) for n in nodes if os.access(n, os.R_OK))
 
 
-def other_holders(hidraw_path: str) -> list[str]:
+def other_holders(path: str) -> list[str]:
     """This user's other programs that have the controller open."""
     names = set()
     for fd in Path("/proc").glob("[0-9]*/fd/*"):
         try:
-            if os.readlink(fd) == hidraw_path and int(fd.parts[2]) != os.getpid():
+            if os.readlink(fd) == path and int(fd.parts[2]) != os.getpid():
                 names.add(Path("/proc", fd.parts[2], "comm").read_text().strip())
         except OSError:
             continue
@@ -70,12 +71,12 @@ class ControllerHider:
             self.release()  # readable without a question means it hung up
         return False
 
-    def open(self, hidraw_path: str) -> int:
+    def open(self, path: str) -> int:
         """Get a descriptor for a hidden controller."""
         if not self._sock:
             raise OSError("not connected to the helper")
         try:
-            self._sock.send(os.path.basename(hidraw_path).encode())
+            self._sock.send(os.path.basename(path).encode())
             message, fds, _, _ = socket.recv_fds(self._sock, 256, 1)
         except OSError:
             self.release()

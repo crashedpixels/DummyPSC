@@ -6,6 +6,7 @@ import errno
 import fcntl
 import os
 import struct
+import time
 
 from .protocol import UnifiedState, XBOX_360_PID, XBOX_VID
 
@@ -34,6 +35,11 @@ UHID_EVENT_SIZE = 4 + 4380  # conservative read buffer matching kernel struct si
 UI_SET_EVBIT = 0x40045564
 UI_SET_KEYBIT = 0x40045565
 UI_SET_ABSBIT = 0x40045567
+UI_SET_FFBIT = 0x4004556B
+UI_BEGIN_FF_UPLOAD = 0xC06855C8
+UI_END_FF_UPLOAD = 0x406855C9
+UI_BEGIN_FF_ERASE = 0xC00C55CA
+UI_END_FF_ERASE = 0x400C55CB
 UI_DEV_SETUP = 0x405C5503
 UI_ABS_SETUP = 0x401C5504
 UI_DEV_CREATE = 0x5501
@@ -42,6 +48,13 @@ UI_DEV_DESTROY = 0x5502
 EV_SYN = 0x00
 EV_KEY = 0x01
 EV_ABS = 0x03
+EV_FF = 0x15
+EV_UINPUT = 0x0101  # a request to us: upload or erase an effect
+UI_FF_UPLOAD, UI_FF_ERASE = 1, 2
+FF_RUMBLE = 0x50
+FF_EFFECTS = 16
+# struct input_event on 64-bit Linux: timeval(qq), type(H), code(H), value(i)
+INPUT_EVENT = struct.Struct("<qqHHi")
 SYN_REPORT = 0x00
 
 BTN_SOUTH = 0x130  # A
@@ -187,7 +200,7 @@ class XboxUinputDevice:
     NAME = "Microsoft X-Box 360 pad"
 
     def __init__(self) -> None:
-        self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        self.fd = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             self._configure()
         except OSError:
@@ -195,11 +208,15 @@ class XboxUinputDevice:
             self.fd = -1
             raise
         self._last_state: dict[tuple[int, int], int] = {}
+        self._effects: dict[int, tuple[int, float]] = {}  # strength 0-255 and seconds (0: no end) of what a game has ready
+        self._playing: dict[int, float] = {}  # when each one ends
 
     def _configure(self) -> None:
         fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
         fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_ABS)
         fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SYN)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_FF)
+        fcntl.ioctl(self.fd, UI_SET_FFBIT, FF_RUMBLE)
 
         for key in (
             BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
@@ -226,7 +243,7 @@ class XboxUinputDevice:
 
         # struct uinput_setup { struct input_id id; char name[80]; __u32 ff_effects_max; }
         name_b = self.NAME.encode("utf-8")[:79].ljust(80, b"\x00")
-        dev_setup = struct.pack("<HHHH80sI", BUS_USB, XBOX_VID, XBOX_360_PID, 0x0110, name_b, 0)
+        dev_setup = struct.pack("<HHHH80sI", BUS_USB, XBOX_VID, XBOX_360_PID, 0x0110, name_b, FF_EFFECTS)
         fcntl.ioctl(self.fd, UI_DEV_SETUP, dev_setup)
         fcntl.ioctl(self.fd, UI_DEV_CREATE)
 
@@ -235,8 +252,7 @@ class XboxUinputDevice:
         if self._last_state.get(key) == value:
             return
         self._last_state[key] = value
-        # struct input_event on 64-bit Linux: timeval(qq), type(H), code(H), value(i)
-        buf += struct.pack("<qqHHi", 0, 0, ev_type, code, value)
+        buf += INPUT_EVENT.pack(0, 0, ev_type, code, value)
 
     def send_state(self, state: UnifiedState) -> None:
         """Translate UnifiedState (PlayStation layout) to Xbox 360 input events."""
@@ -264,8 +280,42 @@ class XboxUinputDevice:
         self._emit(EV_ABS, ABS_HAT0Y, int(state.dpad_y), buf)
 
         if buf:
-            buf += struct.pack("<qqHHi", 0, 0, EV_SYN, SYN_REPORT, 0)
+            buf += INPUT_EVENT.pack(0, 0, EV_SYN, SYN_REPORT, 0)
             os.write(self.fd, bytes(buf))
+
+    def read_rumble(self) -> None:
+        """Take in what games ask for. They wait until an upload is answered."""
+        try:
+            data = os.read(self.fd, INPUT_EVENT.size * 32)
+        except BlockingIOError:
+            return
+        for _, _, kind, code, value in INPUT_EVENT.iter_unpack(data):
+            if kind == EV_UINPUT and code == UI_FF_UPLOAD:
+                # struct uinput_ff_upload { __u32 request_id; __s32 retval; struct ff_effect effect, old; }
+                request = bytearray(struct.pack("<Ii96x", value & 0xFFFFFFFF, 0))
+                fcntl.ioctl(self.fd, UI_BEGIN_FF_UPLOAD, request)
+                _, effect_id, _, _, _, milliseconds, _, strong, weak = struct.unpack_from("<HhHHHHHxxHH", request, 8)
+                self._effects[effect_id] = (max(strong, weak) >> 8, milliseconds / 1000)
+                fcntl.ioctl(self.fd, UI_END_FF_UPLOAD, request)
+            elif kind == EV_UINPUT and code == UI_FF_ERASE:
+                request = bytearray(struct.pack("<IiI", value & 0xFFFFFFFF, 0, 0))
+                fcntl.ioctl(self.fd, UI_BEGIN_FF_ERASE, request)
+                effect_id = struct.unpack_from("<I", request, 8)[0]
+                self._effects.pop(effect_id, None)
+                self._playing.pop(effect_id, None)
+                fcntl.ioctl(self.fd, UI_END_FF_ERASE, request)
+            elif kind == EV_FF and code in self._effects:
+                seconds = self._effects[code][1]
+                if value > 0:
+                    self._playing[code] = time.monotonic() + seconds * value if seconds else float("inf")
+                else:
+                    self._playing.pop(code, None)
+
+    def rumble_strength(self) -> int:
+        """How hard the game wants it to rumble right now, 0-255."""
+        now = time.monotonic()
+        self._playing = {effect_id: end for effect_id, end in self._playing.items() if end > now}
+        return max((self._effects[effect_id][0] for effect_id in self._playing), default=0)
 
     def close(self) -> None:
         if self.fd >= 0:

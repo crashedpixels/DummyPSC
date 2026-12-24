@@ -21,6 +21,7 @@ class PowerConfig:
     spoof_edge_as_dualsense: bool = True
     preserve_uniq: bool = True
     hide_physical_controller: bool = True
+    switch_buttons_by_label: bool = False  # a Switch controller's A is the game's A, though it's on the right
 
     idle_disconnect_enabled: bool = True
     idle_timeout_seconds: int = 600
@@ -144,10 +145,15 @@ class PowerPolicy:
         self._rate_in_count += 1
         self._roll_hz_window(ts)
 
+        if state is not None and state.battery_pct is not None:
+            self.stats.battery_pct = state.battery_pct
+            self.stats.charging = state.charging
+        return self.idle_expired(state, ts)
+
+    def idle_expired(self, state: UnifiedState | None, now: float | None = None) -> bool:
+        """Whether the controller was left alone for too long, going by what is held right now."""
+        ts = time.monotonic() if now is None else now
         if state is not None:
-            if state.battery_pct is not None:
-                self.stats.battery_pct = state.battery_pct
-                self.stats.charging = state.charging
             if state.has_activity(self.config.stick_deadzone):
                 self.stats.last_activity_ts = ts
 

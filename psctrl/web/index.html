@@ -128,7 +128,7 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>psctrl — PlayStation Power &amp; Relay Monitor</h1>
+        <h1>psctrl — Controller Power &amp; Relay Monitor</h1>
         <div class="stat-sub" id="ctrl-subtitle">Scanning for controllers…</div>
       </div>
       <span class="badge" id="mode-badge">Starting</span>
@@ -226,6 +226,10 @@
         </div>
 
         <div class="control-row">
+          <div><label>Switch Pro: Go by the Letters</label><div class="desc">On: A is the game's A. Off: buttons count by where they are</div></div>
+          <input type="checkbox" id="switch_buttons_by_label" onchange="setCfg({switch_buttons_by_label: this.checked})" />
+        </div>
+        <div class="control-row">
           <div><label>Read Battery Voltage</label><div class="desc">DualSense only, once a minute</div></div>
           <input type="checkbox" id="read_battery_voltage" onchange="setCfg({read_battery_voltage: this.checked})" />
         </div>
@@ -319,7 +323,7 @@
       document.getElementById('hide-desc').textContent = d.hide_error
         ? `Not working: ${d.hide_error}` : 'Steam and games only see the virtual one';
 
-      ['hide_physical_controller','idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense','read_battery_voltage'].forEach(k => setChecked(k, cfg[k]));
+      ['hide_physical_controller','idle_disconnect_enabled','dim_on_low_battery','lightbar_off_when_idle','deduplicate_output_reports','suppress_imu','suppress_rumble','release_adaptive_triggers','spoof_edge_as_dualsense','switch_buttons_by_label','read_battery_voltage'].forEach(k => setChecked(k, cfg[k]));
       setRange('idle_timeout_seconds', 'lbl-timeout', cfg.idle_timeout_seconds);
       setRange('stick_deadzone', 'lbl-dz', cfg.stick_deadzone);
       setRange('lightbar_brightness_pct', 'lbl-led', cfg.lightbar_brightness_pct);

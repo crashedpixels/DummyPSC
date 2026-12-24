@@ -1,6 +1,6 @@
-# psctrl — PlayStation Controller Power Manager, Relay & GUI for CachyOS / Arch Linux
+# psctrl — Controller Power Manager, Relay & GUI for CachyOS / Arch Linux
 
-`psctrl` sits between your physical PlayStation controller (DualShock 3, DualShock 4, DualSense, or DualSense Edge) and Linux/Steam. It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
+`psctrl` sits between your controller and Linux/Steam. It works with PlayStation controllers (DualShock 3, DualShock 4, DualSense, DualSense Edge), Xbox controllers and the Switch Pro controller ([what differs](#xbox-and-switch-pro-controllers)). It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
 
 - **Native Sony mode (`/dev/uhid`)** — preserves Sony VID/PID (`054C:*`), authentic HID report descriptor, and a deterministic MAC/`uniq` (the real one with one bit flipped, since the kernel rejects duplicates) so Steam Input recognizes it as a genuine DualShock 3/4 or DualSense.
 - **Xbox 360 mode (`/dev/uinput`)** — exposes a standard `Microsoft X-Box 360 pad` (`045E:028E`) for games that prefer XInput layout.
@@ -66,6 +66,24 @@ psctrl set lightbar_color "#ff8800"
 psctrl set lightbar_color off
 ```
 
+## Xbox and Switch Pro Controllers
+
+psctrl takes these over completely too: games and Steam only get what comes out of its virtual controller. Button
+combinations for DummyDeck, the controller DummyTuber's avatar holds, rumble effects, idle disconnect (on Bluetooth)
+and hiding work the same. What differs:
+
+- Games always see an **Xbox 360 controller**, whatever the output mode says.
+- There's no lightbar, battery voltage, or motion sensors. Tilt controls set up in Steam won't work, because the virtual controller has none.
+- The battery level shows if the Linux driver reports one. The Switch Pro controller only has five steps.
+- The Switch Pro controller's buttons count **by where they are**, so B (at the bottom) is the game's A. Turn on
+  **Switch Pro: Go by the Letters** to make A the game's A.
+- An Xbox controller on a cable or USB adapter can still be listed in Steam if Steam was open first, but it does nothing there.
+
+Other makers' Xbox controllers work when they use the kernel's `xpad` driver. One controller is used at a time, and a
+PlayStation one goes first. In Xbox 360 mode, the rumble of games now reaches your controller.
+
+After updating from an older version, click **Set Up** again so that the hiding service learns about these controllers.
+
 ## Hiding the Real Controller From Steam
 
 While psctrl runs, Steam and games can only open the virtual controller, which avoids double input. When it
@@ -127,6 +145,7 @@ real controller are saved there for you.
 - `psctrl/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).
 - `psctrl/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
 - `psctrl/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
+- `psctrl/gamepads.py` — Xbox and Switch Pro controllers, through the kernel's input events.
 - `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
 - `psctrl/protocol.py` — Sony VID/PID database, Bluetooth CRC32 checksums (`0xA1`/`0xA2`), DS4/DualSense report parsers, IMU masking, and output report transforms.
 - `psctrl/cli.py` — CLI client (`psctrl status`, `psctrl mode sony|xbox`, `psctrl set <key> <val>`, `psctrl disconnect`).

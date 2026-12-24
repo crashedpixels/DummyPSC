@@ -37,6 +37,10 @@ class TestRelayLoop(unittest.TestCase):
         self.daemon = d.RelayDaemon(PowerConfig(output_mode="xbox"), simulate=True)  # in-memory battery DB
         self.daemon.simulate = False
         self.xbox = mock.Mock()
+        self.virtual, self.game = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)  # the game's side of the virtual controller
+        self.addCleanup(self.virtual.close)
+        self.addCleanup(self.game.close)
+        self.xbox.return_value = self._virtual_pad()
         for p in (
             mock.patch.object(d, "discover_sony_controllers", return_value=[ctrl]),
             mock.patch.object(d.os, "open", lambda path, *a: os.dup(self.dev.fileno()) if path == "/dev/fake" else real_open(path, *a)),
@@ -53,6 +57,9 @@ class TestRelayLoop(unittest.TestCase):
         self.dev.close()
         self.pad.close()
         self.daemon.battery.close()
+
+    def _virtual_pad(self):
+        return mock.Mock(fd=self.virtual.fileno(), rumble_strength=mock.Mock(return_value=0))
 
     def _idle_report(self):
         buf = bytearray(78)
@@ -83,8 +90,7 @@ class TestRelayLoop(unittest.TestCase):
             self.assertEqual(self.daemon.policy.stats.idle_disconnects, 0)
 
     def test_virtual_device_failure_retries_and_loop_survives(self):
-        good = mock.Mock()
-        bad = mock.Mock()
+        good, bad = self._virtual_pad(), self._virtual_pad()
         bad.send_state.side_effect = OSError("boom")
         self.xbox.side_effect = [PermissionError("denied"), bad, good]
         with mock.patch.object(d.time, "sleep", lambda _s: None):
@@ -95,6 +101,49 @@ class TestRelayLoop(unittest.TestCase):
                 threading.Event().wait(0.01)
         self.assertEqual(self.xbox.call_count, 3)
         self.assertTrue(self.thread.is_alive())
+
+    def test_game_rumble_reaches_the_controller_in_xbox_mode(self):
+        pad = self.xbox.return_value
+        pad.read_rumble.side_effect = lambda: self.virtual.recv(64)
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.pad.settimeout(2)
+
+        def strength():
+            for _ in range(20):
+                report = self.pad.recv(256)
+                if output_report_color(ControllerModel.DUALSENSE, report) is None:
+                    return report[5]
+
+        for wanted in (200, 0):
+            pad.rumble_strength.return_value = wanted
+            self.game.send(b"x")
+            self.assertEqual(strength(), wanted)
+
+    def test_an_xbox_controller_is_taken_over(self):
+        ctrl = d.PhysicalController("/dev/fake", "Xbox", 0x045E, 0x0B12, ControllerModel.XBOX, "AA:BB", d.BUS_BLUETOOTH, b"")
+        self.daemon.config.output_mode = self.daemon._active_mode = "sony"
+        sent = self.xbox.return_value.send_state
+        with mock.patch.object(d, "discover_sony_controllers", return_value=[]), \
+                mock.patch.object(d, "discover_controllers", return_value=[ctrl]), \
+                mock.patch.object(d.gamepads, "Gamepad") as taken, \
+                mock.patch.object(d, "disconnect_bluetooth_device", return_value=(True, "ok")) as disc:
+            taken.side_effect = lambda fd, model: mock.Mock(
+                state=UnifiedState(), read=lambda: (os.read(fd, 9), UnifiedState(cross=True))[1])
+            self.thread.start()
+            self.pad.send(b"x")
+            self.assertTrue(_wait(lambda: sent.called))
+            self.assertTrue(sent.call_args[0][0].cross)
+            self.assertEqual(self.daemon.get_status()["active_mode"], "xbox")
+            self.daemon.update_config({"output_mode": "xbox"})
+            self.assertEqual(self.xbox.call_count, 1)  # it already was one
+            pad = self.daemon._pad
+            self.daemon.play_effect({"rumble": 100, "seconds": 0.1})
+            self.assertTrue(_wait(lambda: [c[0][0] for c in pad.rumble.call_args_list] == [255, 0]))
+            with self.daemon.lock:  # it says nothing while it lies there
+                self.daemon._last_state = UnifiedState()
+                self.daemon.policy.stats.last_activity_ts -= 3600
+            self.assertTrue(_wait(lambda: disc.called))
 
     def _pad_colors(self):
         colors = []

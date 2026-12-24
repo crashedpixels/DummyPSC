@@ -1,10 +1,10 @@
-"""psctrld — Linux PlayStation controller relay daemon with live web monitor and REST API."""
+"""psctrld — Linux controller relay daemon with live web monitor and REST API."""
 
 from __future__ import annotations
 
 import argparse
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import http.server
 import json
@@ -20,7 +20,7 @@ import threading
 import time
 import tomllib
 
-from . import __version__
+from . import __version__, gamepads
 from .battery import BatteryTracker, read_sysfs_battery
 from .combos import ComboWatcher
 from .hiding import ControllerHider, other_holders, reachable_nodes
@@ -54,14 +54,14 @@ HIDE_RETRY_SECONDS = 30.0
 
 # Changes to these are written to the config file; the rest last until a restart
 COMBO_WAIT_SECONDS = 25.0
-SAVED_SETTINGS = {"lightbar_color", "hide_physical_controller"}
+SAVED_SETTINGS = {"lightbar_color", "hide_physical_controller", "switch_buttons_by_label"}
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
 
 
 @dataclass
 class PhysicalController:
-    hidraw_path: str
+    hidraw_path: str  # or /dev/input/event* for the ones in gamepads.py
     name: str
     vid: int
     pid: int
@@ -135,6 +135,12 @@ def discover_sony_controllers() -> list[PhysicalController]:
             )
         )
     return found
+
+
+def discover_controllers() -> list[PhysicalController]:
+    """PlayStation controllers first: they can do the most."""
+    others = [PhysicalController(p["path"], p["name"], p["vid"], p["pid"], p["model"], p["uniq"], p["bus"], b"") for p in gamepads.discover()]
+    return discover_sony_controllers() + others
 
 
 def _get_feature(fd: int, report_id: int) -> bytes:
@@ -215,6 +221,7 @@ class RelayDaemon:
 
         self.active_ctrl: PhysicalController | None = None
         self._phys_fd: int = -1
+        self._pad: gamepads.Gamepad | None = None  # an Xbox or Switch controller; it uses _phys_fd
         self._uhid: UhidDevice | None = None
         self._xbox: XboxUinputDevice | None = None
         self._random_mac: bytes | None = None  # set when preserve_uniq is off
@@ -272,7 +279,7 @@ class RelayDaemon:
                 "version": __version__,
                 "simulate": self.simulate,
                 "controller": ctrl,
-                "active_mode": self._active_mode,
+                "active_mode": self._mode_locked(),
                 "physical_hidden": self._hiding and not self._hide_error,
                 "hide_error": self._hide_error,
                 "config": self.config.to_dict(),
@@ -295,6 +302,10 @@ class RelayDaemon:
                 },
                 "logs": list(self.logs),
             }
+
+    def _mode_locked(self) -> str:
+        """What games see. Only a PlayStation controller can be shown as one."""
+        return "xbox" if self.active_ctrl and self.active_ctrl.model in gamepads.MODELS else self._active_mode
 
     def _battery_summary_locked(self) -> dict:
         mac = self.active_ctrl.uniq if self.active_ctrl else None
@@ -445,9 +456,14 @@ class RelayDaemon:
         if self._rumble and (self._rumble[1] <= time.monotonic() or self.config.suppress_rumble):
             self._rumble = None
         strength = self._rumble[0] if self._rumble else 0
+        if self._xbox and not self.config.suppress_rumble:
+            strength = max(strength, self._xbox.rumble_strength())
         if strength == self._rumble_sent:
             return
         self._rumble_sent = strength
+        if self._pad:
+            self._pad.rumble(strength)
+            return
         self._lightbar_seq += 1
         report = build_rumble_report(ctrl.model, ctrl.bus == BUS_BLUETOOTH, strength, self._lightbar_seq)
         if report:
@@ -462,6 +478,9 @@ class RelayDaemon:
         if self.simulate or not self.active_ctrl:
             self.log("info", f"Output mode switched to '{mode}'")
             return
+        if self._pad:
+            self.log("info", f"Output mode is now '{mode}'. It's for PlayStation controllers: this one stays an Xbox controller")
+            return
         self._close_virtual_locked()
         try:
             self._open_virtual_locked(self.active_ctrl)
@@ -472,7 +491,7 @@ class RelayDaemon:
         self.log("info", f"Re-registered virtual device in '{mode}' mode")
 
     def _open_virtual_locked(self, ctrl: PhysicalController) -> None:
-        if self.config.output_mode == "xbox":
+        if self.config.output_mode == "xbox" or ctrl.model in gamepads.MODELS:
             self._xbox = XboxUinputDevice()
             self.log("info", "Created virtual Xbox 360 Controller (045E:028E) via /dev/uinput")
         else:
@@ -510,6 +529,7 @@ class RelayDaemon:
             except OSError:
                 pass
             self._phys_fd = -1
+        self._pad = None
         self.active_ctrl = None
         self._last_state = None
         self.live_input.update(None)
@@ -628,6 +648,11 @@ class RelayDaemon:
             active = False
         self._hiding = active
 
+    def _for_game(self, state: UnifiedState) -> UnifiedState:
+        if not self.config.switch_buttons_by_label or not self._pad or self._pad.model != ControllerModel.SWITCH_PRO:
+            return state
+        return replace(state, cross=state.circle, circle=state.cross, square=state.triangle, triangle=state.square)
+
     def _start_hide_check(self) -> None:
         """Looking through every program's open files is slow, so it must not hold up the relay."""
         ctrl = self.active_ctrl
@@ -691,6 +716,16 @@ class RelayDaemon:
             self._teardown_hardware_locked()
         self._hider.release()
 
+    def _open_controller(self, ctrl: PhysicalController) -> int:
+        if self._hiding:
+            try:
+                return self._hider.open(ctrl.hidraw_path)
+            except OSError:
+                # A helper from before 0.7 only knows PlayStation controllers. We grab the others anyway
+                if ctrl.model not in gamepads.MODELS or not os.access(ctrl.hidraw_path, os.R_OK | os.W_OK):
+                    raise
+        return os.open(ctrl.hidraw_path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+
     def _relay_until_stopped(self) -> None:
         next_disconnect_try = 0.0
         while self.running:
@@ -706,17 +741,18 @@ class RelayDaemon:
                 self._hide_changed = False
                 self._update_hiding()
             if not self.active_ctrl:
-                candidates = discover_sony_controllers()
+                candidates = discover_controllers()
                 if candidates:
                     ctrl = candidates[0]
                     try:
-                        if self._hiding:
-                            fd = self._hider.open(ctrl.hidraw_path)
-                        else:
-                            fd = os.open(ctrl.hidraw_path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+                        fd = self._open_controller(ctrl)
                         with self.lock:
                             self.active_ctrl = ctrl
                             self._phys_fd = fd
+                            if ctrl.model in gamepads.MODELS:
+                                self._pad = gamepads.Gamepad(fd, ctrl.model)
+                                self._last_state = self._pad.state
+                                self.live_input.update(self._last_state, ctrl.model.value)
                             self._last_sysfs_poll = 0.0
                             self.policy.on_attach()
                             self.combos.reset()
@@ -738,10 +774,17 @@ class RelayDaemon:
             fds = [self._phys_fd]
             if self._uhid and self._uhid.fd >= 0:
                 fds.append(self._uhid.fd)
+            if self._xbox:
+                fds.append(self._xbox.fd)
 
             try:
                 # Wake sooner while a throttled output report is waiting
-                timeout = 0.01 if self.policy.has_pending_output() else 0.25
+                if self.policy.has_pending_output():
+                    timeout = 0.01
+                elif self._pad or self._rumble_sent:
+                    timeout = 0.03  # a rumble has to start and end on time, and this pad may send nothing meanwhile
+                else:
+                    timeout = 0.25
                 readable, _, _ = select.select(fds, [], [], timeout)
             except (OSError, ValueError):
                 with self.lock:
@@ -750,16 +793,21 @@ class RelayDaemon:
 
             should_disconnect_mac: str | None = None
             with self.lock:
+                if self._pad and self._phys_fd not in readable:  # it only speaks up when something changes
+                    if self.policy.idle_expired(self._last_state) and self.active_ctrl.bus == BUS_BLUETOOTH and time.monotonic() >= next_disconnect_try:
+                        should_disconnect_mac = self.active_ctrl.uniq
                 if self._phys_fd in readable:
                     try:
-                        raw = os.read(self._phys_fd, 256)
+                        raw = b"" if self._pad else os.read(self._phys_fd, 256)
+                        state = self._pad.read() if self._pad else None
                     except OSError:
                         self.log("warn", "Physical controller disconnected")
                         self._teardown_hardware_locked()
                         continue
 
-                    if raw and self.active_ctrl:
-                        state = parse_input_report(self.active_ctrl.model, raw)
+                    if (raw or state) and self.active_ctrl:
+                        if raw:
+                            state = parse_input_report(self.active_ctrl.model, raw)
                         idle_fired = self.policy.record_input(state)
                         self.combos.update(state)
                         self._last_state = state
@@ -771,21 +819,24 @@ class RelayDaemon:
                                 model=self.active_ctrl.model.value,
                                 battery_pct=state.battery_pct,
                                 charging=state.charging,
-                                output_mode=self._active_mode,
+                                output_mode=self._mode_locked(),
                                 lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
                                 input_hz=self.policy.stats.input_hz,
                                 output_hz=self.policy.stats.output_hz,
                                 voltage_mv=self._voltage_mv,
                             )
 
-                        if self._active_mode == "xbox" and self._xbox and state is not None:
-                            self._xbox.send_state(state)
+                        if self._xbox and state is not None:
+                            self._xbox.send_state(self._for_game(state))
                         elif self._uhid:
                             out_raw = mask_input_imu(self.active_ctrl.model, raw) if self.config.suppress_imu else raw
                             self._uhid.send_input(out_raw)
 
                         if idle_fired and self.active_ctrl.bus == BUS_BLUETOOTH and time.monotonic() >= next_disconnect_try:
                             should_disconnect_mac = self.active_ctrl.uniq
+
+                if self._xbox and self._xbox.fd in readable:
+                    self._xbox.read_rumble()
 
                 if self._uhid and self._uhid.fd in readable and self.active_ctrl:
                     for ev_kind, payload in self._uhid.read_events():
@@ -845,7 +896,7 @@ class RelayDaemon:
             state = self._last_state
             if ctrl and (state is None or state.battery_pct is None) and (now_mono - self._last_sysfs_poll) >= 10.0:
                 self._last_sysfs_poll = now_mono
-                sys_pct, sys_chg = read_sysfs_battery(ctrl.uniq)
+                sys_pct, sys_chg = gamepads.read_battery(ctrl.hidraw_path) if self._pad else read_sysfs_battery(ctrl.uniq)
                 if sys_pct is not None:
                     with self.lock:
                         self.policy.stats.battery_pct = sys_pct
@@ -855,7 +906,7 @@ class RelayDaemon:
                             model=ctrl.model.value,
                             battery_pct=sys_pct,
                             charging=sys_chg,
-                            output_mode=self._active_mode,
+                            output_mode=self._mode_locked(),
                             lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
                             input_hz=self.policy.stats.input_hz,
                             output_hz=self.policy.stats.output_hz,

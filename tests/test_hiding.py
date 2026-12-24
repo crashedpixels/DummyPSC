@@ -4,6 +4,7 @@ from importlib.machinery import SourceFileLoader
 import importlib.util
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import tempfile
@@ -92,6 +93,43 @@ class TestHiding(unittest.TestCase):
         self.thread.join(5)
         self.assertFalse(self.thread.is_alive())
         self.assertFalse(self.h.FLAG.exists())
+
+    def test_other_controllers(self):
+        self.add("0005:045E:0B13.0004", "0005:0000045E:00000B13", "aa", "hidraw3")
+        self.add("0003:057E:2009.0005", "0003:0000057E:00002009", "usb", "hidraw4")
+        self.add("0003:045E:0745.0006", "0003:0000045E:00000745", "usb", "hidraw5")  # a Microsoft keyboard
+        real = [d.name for d in sorted(self.h.HID_DEVICES.iterdir()) if self.h.is_real_controller(d)]
+        self.assertEqual(real, ["0003:057E:2009.0005", "0005:045E:0B13.0004", "0005:054C:0CE6.0001"])
+        self.h.INPUT = self.root / "input"
+        xpad = self.root / "xpad"
+        xpad.mkdir()
+        usb = self.root / "usb"
+        usb.mkdir()
+        (usb / "driver").symlink_to(xpad)
+        for name, parent in (("event3", self.h.HID_DEVICES / "0005:045E:0B13.0004"), ("event5", self.h.HID_DEVICES / "0003:045E:0745.0006"), ("event7", usb)):
+            (self.h.INPUT / name / "device").mkdir(parents=True)
+            (self.h.INPUT / name / "device" / "device").symlink_to(parent)
+        hider = self.start()
+        hider.acquire()
+        real_open = os.open
+        opened = []
+        with mock.patch.object(self.h.os, "open", lambda p, f: (opened.append(p), real_open("/dev/null", f))[1]), \
+                mock.patch.object(self.h, "holders", lambda node: ["steam"] if node.endswith("event7") else []):
+            for name in ("event3", "event7"):
+                os.close(hider.open(f"/dev/input/{name}"))
+            with self.assertRaises(OSError):
+                hider.open("/dev/input/event5")
+        self.assertEqual(opened, ["/dev/input/event3", "/dev/input/event7"])
+        hider.release()
+        self.thread.join(5)
+        self.assertIn(mock.call(["udevadm", "trigger", "--action=change", str(self.h.INPUT / "event7")], check=False), self.h.subprocess.run.call_args_list)
+
+    def test_the_udev_rules_know_the_same_controllers(self):
+        rules = (SCRIPT.parent / "72-psctrl-hide.rules").read_text()
+        ids = re.findall(r"\*:([0-9A-F]{4}):([0-9A-F]{4})\.\*", rules)
+        self.assertEqual(len(ids), 16)
+        for vid, pid in ids:
+            self.assertTrue(self.h.KNOWN_ID.search(f"HID_ID=0005:0000{vid}:0000{pid}"), (vid, pid))
 
     def test_reconnecting_within_the_grace_period_stays_hidden(self):
         hider = self.start()

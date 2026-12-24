@@ -61,7 +61,7 @@ cat > "${HOME}/.local/share/applications/psctrl-gui.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=psctrl Controller Monitor
-Comment=Monitor PlayStation controller battery/TX rate and toggle Sony/Xbox relay features
+Comment=Monitor controller battery/TX rate and toggle Sony/Xbox relay features
 Exec=/usr/local/bin/psctrl-gui
 Icon=input-gaming
 Terminal=false

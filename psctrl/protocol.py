@@ -18,6 +18,8 @@ class ControllerModel(str, Enum):
     DS4_DONGLE = "ds4_dongle"
     DUALSENSE = "dualsense"
     DUALSENSE_EDGE = "dualsense_edge"
+    XBOX = "xbox"  # these two are read by gamepads.py
+    SWITCH_PRO = "switch_pro"
     UNKNOWN = "unknown"
 
 

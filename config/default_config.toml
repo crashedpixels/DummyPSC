@@ -7,6 +7,7 @@ port = 8741
 [relay]
 # "sony" = Native DualShock 3/4/DualSense via /dev/uhid (Steam Input native)
 # "xbox" = Virtual Xbox 360 pad via /dev/uinput (045E:028E)
+# Xbox and Switch Pro controllers are always shown to games as an Xbox 360 pad.
 output_mode = "sony"
 
 # For DualSense Edge (0DF2), spoof standard DualSense PID (0CE6) in Sony mode
@@ -20,6 +21,10 @@ preserve_uniq = true
 # Hide the real controller from Steam and games while psctrl runs, so they only see the
 # virtual one. Needs the root helper that setup / install.sh installs.
 hide_physical_controller = true
+
+# Switch Pro controller: false = buttons count by where they are (B, at the bottom, is the
+# game's A). true = by their letter (A is A)
+switch_buttons_by_label = false
 
 [power]
 # Auto-disconnect Bluetooth controller after idle period (powers off DS3/DS4/DualSense)

@@ -2,7 +2,7 @@
 pkgname=psctrl
 pkgver=0.6.0
 pkgrel=1
-pkgdesc="PlayStation controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and PyQt6 GUI"
+pkgdesc="PlayStation, Xbox and Switch Pro controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and PyQt6 GUI"
 arch=('any')
 license=('GPL-3.0-only')
 depends=('python' 'bluez' 'bluez-utils')

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Root helper that hides the real PlayStation controller while psctrld is connected.
+"""Root helper that hides the real controller while psctrld is connected.
 
 psctrld and Steam run as the same user, so file permissions alone cannot tell them
 apart. While a client is connected to our socket, this helper makes the real
@@ -28,7 +28,11 @@ import time
 FLAG = Path("/run/psctrl/hide")
 HID_DEVICES = Path("/sys/bus/hid/devices")
 HIDRAW = Path("/sys/class/hidraw")
-SONY_ID = re.compile(r"^HID_ID=[0-9A-F]{4}:0000054C:0000(0268|05C4|09CC|0BA0|0CE6|0DF2)$", re.M)
+INPUT = Path("/sys/class/input")
+# PlayStation, Xbox on Bluetooth, and Switch Pro; the same list as in 72-psctrl-hide.rules
+KNOWN_ID = re.compile(
+    r"^HID_ID=[0-9A-F]{4}:0000(054C:0000(0268|05C4|09CC|0BA0|0CE6|0DF2)"
+    r"|045E:0000(02E0|02FD|0B00|0B05|0B0A|0B13|0B20|0B21|0B22)|057E:00002009)$", re.M)
 SEAT = Path("/run/systemd/seats/seat0")
 GRACE_SECONDS = 3.0  # keep hiding across a psctrld restart
 retried: set[str] = set()
@@ -57,7 +61,12 @@ def is_real_controller(device: Path) -> bool:
         uevent = (device / "uevent").read_text(errors="replace")
     except OSError:
         return False
-    return bool(SONY_ID.search(uevent)) and "HID_PHYS=psctrl/uhid" not in uevent.splitlines()
+    return bool(KNOWN_ID.search(uevent)) and "HID_PHYS=psctrl/uhid" not in uevent.splitlines()
+
+
+def is_usb_xbox(device: Path) -> bool:
+    """These have a driver of their own instead of a HID device, so there is nothing to re-register."""
+    return (device / "driver").resolve().name == "xpad"
 
 
 def lock_nodes(device: Path) -> None:
@@ -89,7 +98,7 @@ def holders(node: str) -> list[str]:
 
 
 def reregister_controllers(only: str | None = None) -> None:
-    for device in sorted(HID_DEVICES.glob(only or "*:054C:*")):
+    for device in sorted(HID_DEVICES.glob(only or "*")):
         if not is_real_controller(device):
             continue
         try:
@@ -110,7 +119,7 @@ def reregister_controllers(only: str | None = None) -> None:
     except OSError as exc:
         print(f"udevadm: {exc}", file=sys.stderr)
     if FLAG.exists():
-        for device in HID_DEVICES.glob("*:054C:*"):
+        for device in HID_DEVICES.glob("*"):
             if is_real_controller(device):
                 lock_nodes(device)
 
@@ -127,17 +136,33 @@ def restore() -> None:
     if FLAG.exists():
         FLAG.unlink()
         reregister_controllers()
+        for node in sorted(INPUT.glob("event*")) + sorted(INPUT.glob("js*")):
+            if is_usb_xbox(node / "device" / "device"):  # let udev set its usual permissions again
+                try:
+                    subprocess.run(["udevadm", "trigger", "--action=change", str(node.resolve())], check=False)
+                except OSError as exc:
+                    print(f"udevadm: {exc}", file=sys.stderr)
         print("Real controllers are visible again")
 
 
 def answer(client: socket.socket, name: str) -> None:
-    """Send an open descriptor for /dev/<name>, if it is a real Sony controller."""
-    if not re.fullmatch(r"hidraw\d+", name) or not is_real_controller(HIDRAW / name / "device"):
-        client.send(b"error: not a PlayStation controller")
+    """Send an open descriptor for one of a real controller's nodes, hidraw* or event*."""
+    if re.fullmatch(r"hidraw\d+", name):
+        node, device = f"/dev/{name}", HIDRAW / name / "device"
+    elif re.fullmatch(r"event\d+", name):
+        node, device = f"/dev/input/{name}", INPUT / name / "device" / "device"
+    else:
+        client.send(b"error: not a controller")
         return
-    device = (HIDRAW / name / "device").resolve()
+    usb_xbox = is_usb_xbox(device)
+    if not usb_xbox and not is_real_controller(device):
+        client.send(b"error: not a controller that psctrl knows")
+        return
+    device = device.resolve()
     lock_nodes(device)
-    others = holders(f"/dev/{name}")
+    others = holders(node)
+    if others and usb_xbox:
+        others = []  # psctrld grabs it, so whoever has it open gets nothing from it
     if others and device.name not in retried:
         # It was opened before it was locked. Once per controller, so this cannot go in circles
         retried.add(device.name)
@@ -148,7 +173,7 @@ def answer(client: socket.socket, name: str) -> None:
     if others:
         print(f"{', '.join(others)} still has {name} open", file=sys.stderr)
     try:
-        fd = os.open(f"/dev/{name}", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(node, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
         client.send(f"error: {exc.strerror}".encode())
         return
