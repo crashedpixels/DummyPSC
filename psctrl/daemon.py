@@ -783,8 +783,8 @@ class RelayDaemon:
                 # Wake sooner while a throttled output report is waiting
                 if self.policy.has_pending_output():
                     timeout = 0.01
-                elif self._pad or self._rumble_sent:
-                    timeout = 0.03  # a rumble has to start and end on time, and this pad may send nothing meanwhile
+                elif self._pad or self._rumble_sent or self._flash:
+                    timeout = 0.03  # rumbles and flashes have to start and end on time, and the controller may send nothing meanwhile
                 else:
                     timeout = 0.25
                 readable, _, _ = select.select(fds, [], [], timeout)
