@@ -184,6 +184,56 @@ class TestRelayLoop(unittest.TestCase):
         time.sleep(0.4)
         self.assertEqual(self._pad_colors()[-1], (0, 0, 0))
 
+    def test_lightbar_effect_plays_and_stops(self):
+        self.daemon.config.read_battery_voltage = False
+        self.daemon.config.lightbar_brightness_pct = 100
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.daemon.update_config({"lightbar_effect": "rainbow", "lightbar_effect_speed_pct": 200})
+        time.sleep(1)
+        colors = self._pad_colors()
+        self.assertGreater(len(set(colors)), 8)
+        self.assertLessEqual(len(colors), 24)  # no more packets than steps
+        with self.daemon.lock:
+            self.daemon.policy.stats.last_activity_ts -= 100  # idle: off, and nothing more is sent
+        time.sleep(0.4)
+        self.assertEqual(self._pad_colors()[-1], (0, 0, 0))
+        time.sleep(0.2)
+        self.assertEqual(self._pad_colors(), [])
+        with self.daemon.lock:
+            self.daemon.policy.stats.last_activity_ts = time.monotonic()
+        self.daemon.update_config({"lightbar_effect": "none"})
+        time.sleep(0.4)
+        self.assertEqual(self._pad_colors()[-1], (0, 0, 64))  # the usual blue
+
+    def test_another_apps_color_shows_over_an_effect_with_its_own_colors(self):
+        seen = self.daemon.live_input
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.daemon.update_config({"lightbar_color": "#010203"})
+        self.daemon.update_config({"lightbar_effect": "police"})
+        police = ((255, 0, 0), (0, 0, 255))
+        self.assertTrue(_wait(lambda: seen.lightbar in police))
+        self.daemon.update_config({"lightbar_color": "#00ff00"})
+        self.assertTrue(_wait(lambda: seen.lightbar == (0, 255, 0)))
+        time.sleep(0.2)
+        self.assertEqual(seen.lightbar, (0, 255, 0))
+        self.daemon.update_config({"lightbar_color": "#010203"})
+        self.assertTrue(_wait(lambda: seen.lightbar in police))
+
+    def test_effect_replaces_the_games_color(self):
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.daemon.config.lightbar_effect = "battery"
+        self.daemon.policy.stats.battery_pct = 100
+        self.daemon._game_color = (9, 9, 9)
+        with self.daemon.lock:
+            self.assertEqual(self.daemon._effect_color_locked(), (0, 255, 0))
+        self.daemon.update_config({"lightbar_effect": "breathing"})
+        with self.daemon.lock:
+            color = self.daemon._effect_color_locked()
+        self.assertTrue(color[0] == color[1] == color[2] <= 9)
+
     def test_effect_rumbles_and_flashes_then_puts_things_back(self):
         self.daemon.config.read_battery_voltage = False
         self.daemon.config.lightbar_brightness_pct = 100

@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             res = _request(args.url, "POST", "/api/config", {"output_mode": args.target})
         elif args.cmd == "set":
             value = _parse_value(args.value)
-            if args.key == "lightbar_color":  # "001122" is not a number here
+            if args.key in ("lightbar_color", "lightbar_second_color"):  # "001122" is not a number here
                 value = "" if value is False else args.value
             res = _request(args.url, "POST", "/api/config", {args.key: value})
         elif args.cmd == "disconnect":

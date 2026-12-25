@@ -20,6 +20,7 @@ import zlib
 
 from . import __version__, appimage
 from .daemon import load_config_file
+from .lightbar import EFFECTS, uses_color
 from .power import _host_env
 from .service import CONFIG_PATH, OwnedDaemon, stop_process
 
@@ -30,6 +31,7 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QColorDialog,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -79,6 +81,16 @@ QPushButton {
     border-radius: 7px;
     padding: 8px 14px;
     font-weight: 600;
+}
+QComboBox {
+    background-color: #232836;
+    border: 1px solid #2a2f3e;
+    border-radius: 7px;
+    padding: 5px 10px;
+}
+QComboBox QAbstractItemView {
+    background-color: #181b24;
+    selection-background-color: #1e3a5f;
 }
 QPushButton:hover {
     background-color: #2b3244;
@@ -282,6 +294,7 @@ class PsctrlWindow(QMainWindow):
         self.api = ApiClient(base_url)
         self._syncing = False
         self._color = "#0000ff"  # what ticking the box starts with
+        self._second_color = "#ff00ff"
         self._quitting = False
         self.setWindowTitle("psctrl — Controller Power & Relay Monitor")
         self.resize(960, 800)
@@ -552,12 +565,29 @@ class PsctrlWindow(QMainWindow):
         color_row.addWidget(self.btn_color)
         ctrl_lay.addLayout(color_row)
 
+        effect_row = QHBoxLayout()
+        self.cmb_effect = QComboBox()
+        for key, (label, _) in EFFECTS.items():
+            self.cmb_effect.addItem(label, key)
+        self.cmb_effect.activated.connect(lambda i: self._set_cfg({"lightbar_effect": self.cmb_effect.itemData(i)}))
+        self.btn_second = QPushButton()
+        self.btn_second.setFixedSize(72, 26)
+        self.btn_second.setToolTip("Choose the color to fade to")
+        self.btn_second.clicked.connect(self._pick_second_color)
+        self.btn_second.hide()
+        effect_row.addWidget(QLabel("Lightbar Effect"))
+        effect_row.addStretch()
+        effect_row.addWidget(self.btn_second)
+        effect_row.addWidget(self.cmb_effect)
+        ctrl_lay.addLayout(effect_row)
+
         grid = QGridLayout()
         self.sliders: dict[str, tuple[QSlider, QLabel, float, str]] = {}
         slider_specs = [
             ("idle_timeout_seconds", "Idle Timeout", 30, 1800, 1.0, "s"),
             ("stick_deadzone", "Stick Deadzone", 0, 30, 0.01, ""),
             ("lightbar_brightness_pct", "Lightbar Cap", 0, 100, 1.0, "%"),
+            ("lightbar_effect_speed_pct", "Effect Speed", 25, 200, 1.0, "%"),
             ("battery_capacity_mah", "Battery Capacity (0 = original)", 0, 5000, 1.0, " mAh"),
             ("output_rate_limit_hz", "Output TX Rate Cap", 0, 120, 1.0, " Hz"),
         ]
@@ -648,6 +678,11 @@ class PsctrlWindow(QMainWindow):
         if color.isValid():
             self._color = color.name()
             self._set_cfg({"lightbar_color": self._color})
+
+    def _pick_second_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self._second_color), self, "Color to Fade To")
+        if color.isValid():
+            self._set_cfg({"lightbar_second_color": color.name()})
 
     def _disconnect_now(self) -> None:
         try:
@@ -745,8 +780,16 @@ class PsctrlWindow(QMainWindow):
                     continue
                 cb.setChecked(bool(cfg[k]))
             color = cfg.get("lightbar_color")
-            self.chk_color.setEnabled(color is not None)
-            self.btn_color.setEnabled(color is not None)
+            effect = cfg.get("lightbar_effect")
+            settable = color is not None and uses_color(effect or "none")
+            self.chk_color.setEnabled(settable)
+            self.btn_color.setEnabled(settable)
+            self.cmb_effect.setEnabled(effect is not None)
+            if not self.cmb_effect.view().isVisible():
+                self.cmb_effect.setCurrentIndex(max(0, self.cmb_effect.findData(effect or "none")))
+            self._second_color = cfg.get("lightbar_second_color") or "#000000"
+            self.btn_second.setStyleSheet(f"background-color: {self._second_color}; border: 1px solid #eef1f7; padding: 0;")
+            self.btn_second.setVisible(effect == "fade")
             self.chk_color.setChecked(bool(color))
             self._color = color or self._color
             self._show_color(bool(color))

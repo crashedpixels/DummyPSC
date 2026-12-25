@@ -34,8 +34,16 @@ class InputWatcher:
         self._listeners = 0
         self.lightbar: tuple[int, int, int] | None = None  # its color at full brightness; None: nobody said one
 
+    def set_lightbar(self, color: tuple[int, int, int] | None) -> None:
+        if color != self.lightbar:
+            self.lightbar = color
+            self._tell()
+
     def update(self, state: UnifiedState | None, model: str = "") -> None:
         self._state, self._model = state, model
+        self._tell()
+
+    def _tell(self) -> None:
         if self._listeners:
             with self._changed:
                 self._changed.notify_all()

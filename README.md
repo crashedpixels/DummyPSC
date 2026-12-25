@@ -66,6 +66,22 @@ psctrl set lightbar_color "#ff8800"
 psctrl set lightbar_color off
 ```
 
+### Effects
+
+**Lightbar Effect** makes it move: Breathing, Heartbeat, Fade Between Two Colors and React to Buttons use your custom
+color (or the game's), while Rainbow, Fire, Police and Battery Level have their own. **Effect Speed** goes from a
+quarter to double speed. From the command line:
+
+```bash
+psctrl set lightbar_effect rainbow   # none, breathing, heartbeat, fade, react, rainbow, fire, police, battery
+psctrl set lightbar_second_color "#00ffaa"   # what fade goes to
+psctrl set lightbar_effect_speed_pct 50
+```
+
+A moving light sends up to 20 small packets a second, which costs a little battery. It stops when the lightbar turns
+off because you're idle. If another app sets a color, such as DummyLauncher for a game, it shows instead of an effect
+with its own colors until that app puts yours back.
+
 ## Xbox and Switch Pro Controllers
 
 psctrl takes these over completely too: games and Steam only get what comes out of its virtual controller. Button
@@ -125,7 +141,7 @@ psctrl set battery_capacity_mah 1300
 ```
 
 To stop voltage requests: `psctrl set read_battery_voltage off`. Changes made with `psctrl set` last until the
-daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them. Only the lightbar color and hiding the
+daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them. Only the lightbar color, its effect and hiding the
 real controller are saved there for you.
 
 ## DummyDeck
@@ -146,6 +162,7 @@ real controller are saved there for you.
 - `psctrl/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
 - `psctrl/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
 - `psctrl/gamepads.py` — Xbox and Switch Pro controllers, through the kernel's input events.
+- `psctrl/lightbar.py` — The lightbar effects.
 - `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
 - `psctrl/protocol.py` — Sony VID/PID database, Bluetooth CRC32 checksums (`0xA1`/`0xA2`), DS4/DualSense report parsers, IMU masking, and output report transforms.
 - `psctrl/cli.py` — CLI client (`psctrl status`, `psctrl mode sony|xbox`, `psctrl set <key> <val>`, `psctrl disconnect`).

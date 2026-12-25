@@ -94,6 +94,7 @@
     .control-row:last-child { border-bottom: none; }
     .control-row label { font-size: 0.9rem; }
     .control-row .desc { font-size: 0.76rem; color: var(--muted); }
+    select { background: #232836; color: inherit; border: 1px solid #2a2f3e; border-radius: 7px; padding: 6px 8px; font: inherit; font-size: 0.85rem; }
     input[type="range"] { width: 150px; accent-color: var(--accent); }
     input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
     .actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
@@ -175,6 +176,27 @@
             <input type="color" id="lightbar_color" value="#0000ff" aria-label="Lightbar color" onchange="setCfg({lightbar_color: this.value})" />
             <input type="checkbox" id="use_color" aria-label="Use custom lightbar color" onchange="setCfg({lightbar_color: this.checked ? document.getElementById('lightbar_color').value : ''})" />
           </div>
+        </div>
+        <div class="control-row">
+          <div><label for="lightbar_effect">Lightbar Effect</label><div class="desc" id="effect-desc"></div></div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <input type="color" id="lightbar_second_color" aria-label="Second lightbar color" onchange="setCfg({lightbar_second_color: this.value})" />
+            <select id="lightbar_effect" onchange="setCfg({lightbar_effect: this.value})">
+              <option value="none">None</option>
+              <option value="breathing">Breathing</option>
+              <option value="heartbeat">Heartbeat</option>
+              <option value="fade">Fade Between Two Colors</option>
+              <option value="react">React to Buttons</option>
+              <option value="rainbow">Rainbow</option>
+              <option value="fire">Fire</option>
+              <option value="police">Police</option>
+              <option value="battery">Battery Level</option>
+            </select>
+          </div>
+        </div>
+        <div class="control-row" id="speed-row">
+          <div><label>Effect Speed: <span id="lbl-speed">100</span>%</label></div>
+          <input type="range" min="25" max="200" step="5" id="lightbar_effect_speed_pct" aria-label="Effect speed" onchange="setCfg({lightbar_effect_speed_pct: Number(this.value)})" />
         </div>
         <div class="control-row">
           <div><label>Idle Auto-Disconnect</label><div class="desc">Powers off controller via BlueZ when idle</div></div>
@@ -320,6 +342,16 @@
       setChecked('use_color', cfg.lightbar_color);
       const colorEl = document.getElementById('lightbar_color');
       if (cfg.lightbar_color && document.activeElement !== colorEl) colorEl.value = cfg.lightbar_color;
+      const effect = cfg.lightbar_effect, own = ['rainbow', 'fire', 'police', 'battery'].includes(effect);
+      const effectEl = document.getElementById('lightbar_effect'), secondEl = document.getElementById('lightbar_second_color');
+      if (document.activeElement !== effectEl) effectEl.value = effect;
+      if (document.activeElement !== secondEl) secondEl.value = cfg.lightbar_second_color || '#000000';
+      secondEl.style.display = effect === 'fade' ? '' : 'none';
+      document.getElementById('speed-row').style.display = ['none', 'react', 'battery'].includes(effect) ? 'none' : '';
+      colorEl.disabled = document.getElementById('use_color').disabled = own;
+      document.getElementById('effect-desc').textContent = effect === 'none' ? 'DualShock 4 and DualSense'
+        : own ? 'Has its own colors' : cfg.lightbar_color ? 'In your custom color' : "In the game's color, or blue";
+      setRange('lightbar_effect_speed_pct', 'lbl-speed', cfg.lightbar_effect_speed_pct);
       document.getElementById('hide-desc').textContent = d.hide_error
         ? `Not working: ${d.hide_error}` : 'Steam and games only see the virtual one';
 

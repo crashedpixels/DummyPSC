@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+from .lightbar import EFFECTS
 from .protocol import UnifiedState
 
 
@@ -28,6 +29,9 @@ class PowerConfig:
     stick_deadzone: float = 0.08
 
     lightbar_color: str = ""  # "#rrggbb", or "" for whatever Steam or the game sets
+    lightbar_effect: str = "none"  # one of lightbar.EFFECTS
+    lightbar_second_color: str = "#ff00ff"  # the other color of the "fade" effect
+    lightbar_effect_speed_pct: int = 100
     lightbar_brightness_pct: int = 25
     dim_on_low_battery: bool = True
     low_battery_threshold_pct: int = 20
@@ -63,11 +67,18 @@ class PowerConfig:
                 coerced = coerced.lower()
                 if coerced not in ("sony", "xbox"):
                     raise ValueError("output_mode must be 'sony' or 'xbox'")
-            elif key == "lightbar_color":
+            elif key in ("lightbar_color", "lightbar_second_color"):
                 coerced = coerced.strip().lower().lstrip("#")
                 if coerced and not re.fullmatch(r"[0-9a-f]{6}", coerced):
-                    raise ValueError("lightbar_color must look like '#ff8800', or be empty")
+                    raise ValueError(f"{key} must look like '#ff8800', or be empty")
                 coerced = coerced and f"#{coerced}"
+            elif key == "lightbar_effect":
+                coerced = coerced.strip().lower()
+                coerced = "none" if coerced in ("", "off", "false") else coerced
+                if coerced not in EFFECTS:
+                    raise ValueError(f"lightbar_effect must be one of: {', '.join(EFFECTS)}")
+            elif key == "lightbar_effect_speed_pct":
+                coerced = max(25, min(200, coerced))
             elif key == "idle_timeout_seconds":
                 coerced = max(30, min(3600, coerced))
             elif key == "stick_deadzone":

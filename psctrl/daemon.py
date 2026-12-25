@@ -24,6 +24,7 @@ from . import __version__, gamepads
 from .battery import BatteryTracker, read_sysfs_battery
 from .combos import ComboWatcher
 from .hiding import ControllerHider, other_holders, reachable_nodes
+from .lightbar import REACT_FADE_SECONDS, STEPS_PER_SECOND, effect_color, push, uses_color
 from .live_input import InputWatcher
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
@@ -54,7 +55,7 @@ HIDE_RETRY_SECONDS = 30.0
 
 # Changes to these are written to the config file; the rest last until a restart
 COMBO_WAIT_SECONDS = 25.0
-SAVED_SETTINGS = {"lightbar_color", "hide_physical_controller", "switch_buttons_by_label"}
+SAVED_SETTINGS = {"lightbar_color", "lightbar_effect", "lightbar_second_color", "lightbar_effect_speed_pct", "hide_physical_controller", "switch_buttons_by_label"}
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
 
@@ -187,7 +188,7 @@ def load_config_file(path: Path | None) -> tuple[PowerConfig, str, int]:
     return cfg, host, port
 
 
-def save_settings(path: Path, values: dict[str, str | bool]) -> None:
+def save_settings(path: Path, values: dict[str, str | bool | int]) -> None:
     """Set keys of the TOML config in place, keeping the user's comments and order."""
     path = path.resolve()
     text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -247,6 +248,9 @@ class RelayDaemon:
         self._lightbar_seq: int = 0
         self.live_input = InputWatcher()
         self._flash: tuple[tuple[int, int, int], float] | None = None  # color, when it ends
+        self._effect_over: str = config.lightbar_color  # the color setting that goes with the effect
+        self._effect_step: tuple[int, tuple[int, int, int]] | None = None
+        self._pushed: tuple[float, float] = (0.0, 0.0)  # how hard buttons are pressed, fading out; as of when
         self._rumble: tuple[int, float] | None = None  # strength 0-255, when it ends
         self._rumble_sent = 0
 
@@ -361,6 +365,10 @@ class RelayDaemon:
             if "hide_physical_controller" in changed:
                 self._next_hide_try = 0.0
                 self._hide_changed = True
+            if "lightbar_effect" in patch:
+                self._effect_over = self.config.lightbar_color
+            if any(key.startswith("lightbar_") for key in changed):
+                self._effect_step = None
             if "lightbar_color" in changed:
                 # Again a moment later, in case a throttled report still has the old color
                 self._lightbar_resend = [time.monotonic() + 0.5]
@@ -448,6 +456,27 @@ class RelayDaemon:
             return None
         # Not dimmed when idle: that's when you'd be reading chat
         return scale_color(color, self.config.lightbar_brightness_pct / 100) if int(left * 4) % 2 == 0 else (0, 0, 0)
+
+    def _effect_color_locked(self) -> tuple[int, int, int] | None:
+        """The color of the chosen effect right now, at full brightness. None when there's no effect."""
+        cfg = self.config
+        # Rainbow and the like hide the color setting. So when another app sets a color (DummyLauncher for a game,
+        # a DummyDeck pad), that one shows, and the effect is back once the app puts the color back.
+        if cfg.lightbar_effect == "none" or (not uses_color(cfg.lightbar_effect) and cfg.lightbar_color != self._effect_over):
+            return None
+        now = time.monotonic()
+        level, since = self._pushed
+        level = max(push(self._last_state), level - (now - since) / REACT_FADE_SECONDS, 0.0)
+        self._pushed = (level, now)
+        rate = min(STEPS_PER_SECOND, cfg.output_rate_limit_hz or STEPS_PER_SECOND)
+        step = int(now * rate)
+        if self._effect_step is None or self._effect_step[0] != step:
+            base = parse_color(cfg.lightbar_color) or self._game_color or (0, 0, 255)
+            second = parse_color(cfg.lightbar_second_color) or (0, 0, 0)
+            color = effect_color(cfg.lightbar_effect, step / rate * cfg.lightbar_effect_speed_pct / 100,
+                                 base, second, self.policy.stats.battery_pct, level)
+            self._effect_step = (step, color)
+        return self._effect_step[1]
 
     def _update_rumble_locked(self) -> None:
         ctrl = self.active_ctrl
@@ -595,7 +624,9 @@ class RelayDaemon:
                     charging=False,
                 )
                 self.policy.record_input(state)
+                self._last_state = state
                 self.live_input.update(state, "dualsense")
+                self._update_lightbar_locked()
                 if tick % 100 == 0:
                     self.battery.record(
                         mac="A4:AE:12:4C:9B:02",
@@ -679,17 +710,17 @@ class RelayDaemon:
     def _update_lightbar_locked(self) -> None:
         """Send the lightbar color when it should change without the game asking for it.
 
-        That is a new color, or the brightness changing (idle, low battery, the setting).
+        That is a new color, an effect, or the brightness changing (idle, low battery, the setting).
         """
         ctrl = self.active_ctrl
-        base = parse_color(self.config.lightbar_color) or self._game_color
+        base = self._effect_color_locked() or parse_color(self.config.lightbar_color) or self._game_color
         flashing = self._flash is not None
         flash = self._flash_color_locked()
         # Others get to see the color itself, however dim the real one is
-        self.live_input.lightbar = (self._flash[0] if any(flash) else (0, 0, 0)) if flash and self._flash else base
-        if not ctrl or self._phys_fd < 0 or (base is None and not flashing):
+        self.live_input.set_lightbar((self._flash[0] if any(flash) else (0, 0, 0)) if flash and self._flash else base)
+        if not ctrl or self._phys_fd < 0 or (base is None and not flashing and self._lightbar_sent is None):
             return
-        # Nobody has said a color yet: after a flash, go back to the usual blue
+        # Nobody says a color (any more): after a flash or an effect, go back to the usual blue
         color = flash or scale_color(base or (0, 0, 64), self.policy.effective_lightbar_scale())
         now = time.monotonic()
         due = [t for t in self._lightbar_resend if t <= now]
@@ -783,8 +814,8 @@ class RelayDaemon:
                 # Wake sooner while a throttled output report is waiting
                 if self.policy.has_pending_output():
                     timeout = 0.01
-                elif self._pad or self._rumble_sent or self._flash:
-                    timeout = 0.03  # rumbles and flashes have to start and end on time, and the controller may send nothing meanwhile
+                elif self._pad or self._rumble_sent or self._flash or self.config.lightbar_effect != "none":
+                    timeout = 0.03  # rumbles, flashes and effects have to start and end on time, and the controller may send nothing meanwhile
                 else:
                     timeout = 0.25
                 readable, _, _ = select.select(fds, [], [], timeout)
@@ -849,7 +880,7 @@ class RelayDaemon:
                                 self.active_ctrl.model,
                                 payload,
                                 lightbar_scale=1.0 if flash else self.policy.effective_lightbar_scale(),
-                                lightbar_color=flash or parse_color(self.config.lightbar_color),
+                                lightbar_color=flash or self._effect_color_locked() or parse_color(self.config.lightbar_color),
                                 suppress_rumble=self.config.suppress_rumble,
                                 release_adaptive_triggers=self.config.release_adaptive_triggers,
                                 rumble=self._rumble[0] if self._rumble else 0,

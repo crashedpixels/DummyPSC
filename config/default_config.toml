@@ -37,6 +37,13 @@ stick_deadzone = 0.08
 # Lightbar color, e.g. "#ff8800". Empty = whatever Steam or the game sets
 lightbar_color = ""
 
+# Lightbar effect: none, breathing, heartbeat, fade, react (to buttons), rainbow, fire, police, or battery (its level).
+# The first four use the color above, or the game's. "fade" goes back and forth to the second color. Speed: 25 to 200.
+# A moving light costs a little battery.
+lightbar_effect = "none"
+lightbar_second_color = "#ff00ff"
+lightbar_effect_speed_pct = 100
+
 # Lightbar brightness cap (0 = off, 100 = full)
 lightbar_brightness_pct = 25
 dim_on_low_battery = true
