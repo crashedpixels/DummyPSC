@@ -3,6 +3,6 @@ Type=Application
 Name=DummyController
 Comment=Monitor controller battery/TX rate and toggle Sony/Xbox relay features
 Exec=dummycontroller-gui
-Icon=input-gaming
+Icon=dummycontroller
 Terminal=false
 Categories=Game;Utility;Settings;

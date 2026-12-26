@@ -59,13 +59,14 @@ if [[ ! -f "${HOME}/.config/dummycontroller/config.toml" ]]; then
   else cp "${SCRIPT_DIR}/config/default_config.toml" "${HOME}/.config/dummycontroller/config.toml"; fi
 fi
 
+install -Dm644 "${SCRIPT_DIR}/packaging/appimage/dummycontroller.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/dummycontroller.svg"
 cat > "${HOME}/.local/share/applications/dummycontroller-gui.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=DummyController
 Comment=Monitor controller battery/TX rate and toggle Sony/Xbox relay features
 Exec=/usr/local/bin/dummycontroller-gui
-Icon=input-gaming
+Icon=dummycontroller
 Terminal=false
 Categories=Game;Utility;Settings;
 EOF

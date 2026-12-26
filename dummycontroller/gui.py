@@ -222,22 +222,19 @@ class BatteryChartWidget(QWidget):
 
 
 def app_icon() -> QIcon:
-    for name in ("dummycontroller", "input-gaming"):
-        icon = QIcon.fromTheme(name)
-        if not icon.isNull():
-            return icon
-    pixmap = QPixmap(64, 64)  # no icon theme: draw a simple gamepad
+    """The crash-test marker. Drawn here, so it looks the same with any icon theme."""
+    pixmap = QPixmap(256, 256)
     pixmap.fill(Qt.GlobalColor.transparent)
     p = QPainter(pixmap)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#3b82f6"))
-    p.drawRoundedRect(QRectF(4, 16, 56, 32), 16, 16)
-    p.setBrush(QColor("#ffffff"))
-    p.drawRect(QRectF(13, 30, 14, 4))
-    p.drawRect(QRectF(18, 25, 4, 14))
-    p.drawEllipse(QRectF(38, 30, 7, 7))
-    p.drawEllipse(QRectF(46, 24, 7, 7))
+    p.setBrush(QColor("#111214"))
+    p.drawRoundedRect(QRectF(0, 0, 256, 256), 52, 52)
+    p.setBrush(QColor("#f2c21b"))
+    p.drawEllipse(QRectF(26, 26, 204, 204))
+    p.setBrush(QColor("#111214"))
+    for quarter in (90, 270):  # top left and bottom right
+        p.drawPie(QRectF(36, 36, 184, 184), quarter * 16, 90 * 16)
     p.end()
     return QIcon(pixmap)
 
@@ -637,6 +634,10 @@ class ControllerWindow(QMainWindow):
         self.lbl_ctrl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title_box.addWidget(title)
         title_box.addWidget(self.lbl_ctrl)
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(44, 44))
+        hdr.addWidget(logo)
+        hdr.addSpacing(6)
         hdr.addLayout(title_box, stretch=1)
         self.lbl_badge = QLabel("OFFLINE")
         hdr.addWidget(self.lbl_badge)

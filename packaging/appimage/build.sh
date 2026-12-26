@@ -32,7 +32,7 @@ install -m 644 "${PKG}/setup.sh" "${PKG}/setup-root.sh" "${ROOT}/packaging/remov
   "${ROOT}/config/default_config.toml" "${ROOT}/config/dummycontroller-gui.desktop" \
   "${ROOT}/config/72-dummycontroller-hide.rules" "${ROOT}"/config/dummycontroller-hide{,.socket,.service} \
   "${APPDIR}/usr/share/dummycontroller/"
-sed -e 's|^Exec=.*|Exec=dummycontroller|' -e 's|^Icon=.*|Icon=dummycontroller|' "${ROOT}/config/dummycontroller-gui.desktop" > "${APPDIR}/dummycontroller.desktop"
+sed -e 's|^Exec=.*|Exec=dummycontroller|' "${ROOT}/config/dummycontroller-gui.desktop" > "${APPDIR}/dummycontroller.desktop"
 install -m 644 "${PKG}/dummycontroller.svg" "${APPDIR}/dummycontroller.svg"
 
 rm -f "${OUT}"

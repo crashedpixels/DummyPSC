@@ -51,7 +51,7 @@ if [[ ! -f "${HOME}/.config/dummycontroller/config.toml" ]]; then
   else cp "${SHARE}/default_config.toml" "${HOME}/.config/dummycontroller/config.toml"; fi
   chmod 644 "${HOME}/.config/dummycontroller/config.toml"
 fi
-sed -e "s|^Exec=.*|Exec=\"${TARGET}\"|" -e 's|^Icon=.*|Icon=dummycontroller|' \
+sed -e "s|^Exec=.*|Exec=\"${TARGET}\"|" \
   "${SHARE}/dummycontroller-gui.desktop" > "${HOME}/.local/share/applications/dummycontroller-gui.desktop"
 cat "${SHARE}/dummycontroller.svg" > "${HOME}/.local/share/icons/hicolor/scalable/apps/dummycontroller.svg"
 

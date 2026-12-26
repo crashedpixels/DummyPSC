@@ -31,5 +31,6 @@ package() {
     install -Dm644 config/dummycontroller-hide.service "$pkgdir/usr/lib/systemd/system/dummycontroller-hide.service"
     sed -i 's|/usr/local/lib/|/usr/lib/|' "$pkgdir/usr/lib/systemd/system/dummycontroller-hide.service"
     install -Dm644 config/dummycontroller-gui.desktop "$pkgdir/usr/share/applications/dummycontroller-gui.desktop"
+    install -Dm644 packaging/appimage/dummycontroller.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dummycontroller.svg"
     install -Dm644 config/default_config.toml "$pkgdir/etc/dummycontroller/config.toml"
 }
