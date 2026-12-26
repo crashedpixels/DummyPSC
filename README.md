@@ -149,7 +149,8 @@ sudo rm -rf /usr/local/lib/dummycontroller /etc/systemd/system/dummycontroller-h
 
 ## Tray Icon
 
-Closing the window keeps DummyController in the system tray, with the battery level in its tooltip. Click the icon to open
+Closing the window keeps DummyController in the system tray, where its icon shows the controller's battery. The exact level is in its
+tooltip, and as a number on the taskbar button on KDE. Click the icon to open
 the window, or right-click it to quit. On desktops without a tray, closing the window quits.
 
 The app runs the relay (`dummycontrollerd`) itself. Quitting stops it and gives the controller back to Steam. To have it

@@ -171,6 +171,10 @@
           <div class="stat-sub" id="bat-track-summary" style="margin-bottom:10px;">Waiting for samples…</div>
           <svg id="bat-chart" viewBox="0 0 360 120" style="width:100%;height:120px;background:#10131a;border:1px solid var(--border);border-radius:8px;">
             <polyline id="bat-line" fill="none" stroke="#10b981" stroke-width="2.5" points="" />
+            <g id="bat-hover" visibility="hidden" pointer-events="none">
+              <line y1="1" y2="119" stroke="#4b5368" /><circle r="4.5" fill="#10b981" stroke="#10131a" stroke-width="2" />
+              <rect height="21" rx="5" fill="#222736" stroke="#3a4157" /><text fill="#eef1f7" font-size="11" text-anchor="middle"></text>
+            </g>
           </svg>
         </div>
         <div class="card">
@@ -307,8 +311,31 @@
       await fetch('/api/battery/clear', { method: 'POST' });
       refresh();
     }
+    const batChart = document.getElementById('bat-chart');
+    let batHistory = [], batMouse = null;
+    function timeAgo(seconds) {
+      const min = Math.floor(Math.max(0, seconds) / 60), days = Math.floor(min / 1440);
+      return min < 1 ? 'just now' : min < 60 ? `${min} min ago` : days < 1 ? `${Math.floor(min / 60)} h ${min % 60} min ago` : `${days} day${days > 1 ? 's' : ''} ago`;
+    }
+    function showBatteryPoint() {
+      const g = document.getElementById('bat-hover'), n = batHistory.length;
+      g.setAttribute('visibility', batMouse && n > 1 ? 'visible' : 'hidden');
+      if (!batMouse || n < 2) return;
+      const at = new DOMPoint(batMouse.clientX, batMouse.clientY).matrixTransform(batChart.getScreenCTM().inverse());
+      const i = Math.max(0, Math.min(n - 1, Math.round((at.x - 12) / 336 * (n - 1)))), p = batHistory[i];
+      const pct = Math.max(0, Math.min(100, p.battery_pct)), x = 12 + i / (n - 1) * 336, y = 108 - pct * 0.96;
+      const [line, dot, box, text] = g.children, set = (el, values) => Object.entries(values).forEach(([k, v]) => el.setAttribute(k, v));
+      text.textContent = `${pct}%${p.charging ? ' (charging)' : ''} · ${timeAgo(Date.now() / 1000 - p.ts)}`;
+      const w = text.getComputedTextLength() + 14, left = Math.max(2, Math.min(358 - w, x - w / 2)), top = y > 60 ? y - 30 : y + 9;
+      set(line, { x1: x, x2: x }); set(dot, { cx: x, cy: y }); set(box, { x: left, y: top, width: w }); set(text, { x: left + w / 2, y: top + 14.5 });
+    }
+    batChart.addEventListener('pointermove', e => { batMouse = e; showBatteryPoint(); });
+    batChart.addEventListener('pointerdown', e => { batMouse = e; showBatteryPoint(); });
+    batChart.addEventListener('pointerleave', () => { batMouse = null; showBatteryPoint(); });
     function renderBatteryChart(history) {
       const poly = document.getElementById('bat-line');
+      batHistory = history || [];
+      showBatteryPoint();
       if (!history || history.length < 2) { poly.setAttribute('points', ''); return; }
       const pts = history.map((p, i) => {
         const x = 12 + (i / (history.length - 1)) * 336;

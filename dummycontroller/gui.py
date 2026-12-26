@@ -24,7 +24,8 @@ from .power import _host_env
 from .service import CONFIG_PATH, OwnedDaemon, stop_process
 
 from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSize, QSocketNotifier, Qt, QTimer
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtDBus import QDBusConnection, QDBusMessage
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -183,11 +184,28 @@ class BatteryChartWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._points: list[int] = []
+        self._history: list[dict] = []
+        self._mouse_x: float | None = None
         self.setMinimumHeight(120)
+        self.setMouseTracking(True)
 
     def set_history(self, history: list[dict]) -> None:
         self._points = [max(0, min(100, int(p["battery_pct"]))) for p in history]
+        self._history = history
         self.update()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._mouse_x = event.position().x()
+        self.update()
+
+    def leaveEvent(self, _event) -> None:  # noqa: N802
+        self._mouse_x = None
+        self.update()
+
+    def point_text(self, i: int) -> str:
+        """Such as "74% · 12 min ago"."""
+        charging = " (charging)" if self._history[i].get("charging") else ""
+        return f"{self._points[i]}%{charging} · {time_ago(time.time() - self._history[i]['ts'])}"
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -220,9 +238,39 @@ class BatteryChartWidget(QWidget):
         for i in range(len(pts) - 1):
             painter.drawLine(pts[i], pts[i + 1])
 
+        if self._mouse_x is None:
+            return
+        i = max(0, min(n - 1, round((self._mouse_x - pad_x) / usable_w * (n - 1))))
+        painter.setPen(QPen(QColor("#4b5368"), 1))
+        painter.drawLine(QPointF(pts[i].x(), 1), QPointF(pts[i].x(), h - 2))
+        painter.setPen(QPen(QColor("#10131a"), 2))
+        painter.setBrush(QColor("#10b981"))
+        painter.drawEllipse(pts[i], 5, 5)
+        text = self.point_text(i)
+        box_w, box_h = painter.fontMetrics().horizontalAdvance(text) + 16, painter.fontMetrics().height() + 8
+        x = max(4.0, min(w - box_w - 4.0, pts[i].x() - box_w / 2))
+        y = pts[i].y() - box_h - 10 if pts[i].y() > h / 2 else pts[i].y() + 10  # never over the point
+        painter.setPen(QPen(QColor("#3a4157"), 1))
+        painter.setBrush(QColor("#222736"))
+        painter.drawRoundedRect(QRectF(x, y, box_w, box_h), 5, 5)
+        painter.setPen(QColor("#eef1f7"))
+        painter.drawText(QRectF(x, y, box_w, box_h), Qt.AlignmentFlag.AlignCenter, text)
 
-def app_icon() -> QIcon:
-    """The crash-test marker. Drawn here, so it looks the same with any icon theme."""
+
+def time_ago(seconds: float) -> str:
+    minutes = int(max(0, seconds) // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h {minutes % 60} min ago"
+    days = minutes // (24 * 60)
+    return f"{days} day{'s' if days > 1 else ''} ago"
+
+
+def app_icon(battery_pct: int | None = None, charging: bool = False) -> QIcon:
+    """The crash-test marker, with a battery over it if there's a level to show. Drawn here, so it looks the same with any icon theme."""
     pixmap = QPixmap(256, 256)
     pixmap.fill(Qt.GlobalColor.transparent)
     p = QPainter(pixmap)
@@ -235,8 +283,29 @@ def app_icon() -> QIcon:
     p.setBrush(QColor("#111214"))
     for quarter in (90, 270):  # top left and bottom right
         p.drawPie(QRectF(36, 36, 184, 184), quarter * 16, 90 * 16)
+    if battery_pct is not None:  # big enough to read at the size of a tray icon
+        p.setBrush(QColor("#111214"))
+        p.drawRoundedRect(QRectF(0, 124, 256, 132), 34, 34)
+        p.setBrush(QColor("#ffffff"))
+        p.drawRoundedRect(QRectF(12, 136, 212, 108), 24, 24)
+        p.drawRoundedRect(QRectF(220, 168, 26, 44), 8, 8)
+        p.setBrush(QColor("#111214"))
+        p.drawRoundedRect(QRectF(28, 152, 180, 76), 10, 10)
+        p.setBrush(QColor("#22c55e" if charging or battery_pct > 40 else "#f59e0b" if battery_pct > 15 else "#ef4444"))
+        p.drawRoundedRect(QRectF(34, 158, max(14.0, 168 * battery_pct / 100), 64), 6, 6)
+        if charging:
+            p.setPen(QPen(QColor("#111214"), 10, join=Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(QColor("#ffffff"))
+            p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in ((132, 142), (82, 200), (114, 200), (104, 238), (154, 180), (122, 180))]))
     p.end()
     return QIcon(pixmap)
+
+
+def taskbar_badge(battery_pct: int | None) -> None:
+    """The level as a number on the taskbar button. KDE and some docks show it; others ignore the signal."""
+    signal = QDBusMessage.createSignal("/com/github/crashedpixels/DummyController", "com.canonical.Unity.LauncherEntry", "Update")
+    signal.setArguments(["application://dummycontroller-gui.desktop", {"count": battery_pct or 0, "count-visible": battery_pct is not None}])
+    QDBusConnection.sessionBus().send(signal)
 
 
 class SingleInstance:
@@ -529,6 +598,7 @@ class ControllerWindow(QMainWindow):
 
     def _build_tray(self) -> None:
         self.tray = QSystemTrayIcon(app_icon(), self)
+        self._shown_battery: tuple | None = None
         menu = QMenu(self)
         menu.addAction("Open DummyController", self.show_window)
         self.act_battery = menu.addAction("Battery: —")
@@ -828,6 +898,13 @@ class ControllerWindow(QMainWindow):
             text += " (charging)"
         self.act_battery.setText(text)
         self.tray.setToolTip(f"DummyController · {text}")
+        now = (pct, pct is not None and telemetry["charging"])
+        if now != self._shown_battery:
+            self._shown_battery = now
+            icon = app_icon(*now)
+            self.tray.setIcon(icon)
+            self.setWindowIcon(icon)
+            taskbar_badge(pct)
 
     def _show_status(self, d: dict) -> None:
         c = d.get("controller")
