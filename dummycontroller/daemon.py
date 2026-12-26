@@ -314,6 +314,7 @@ class RelayDaemon:
                     "idle_seconds": idle_s,
                     "idle_remaining_seconds": round(rem_s, 1) if rem_s is not None else None,
                     "effective_lightbar_pct": round(self.policy.effective_lightbar_scale() * 100),
+                    "lightbar_color": "#%02x%02x%02x" % tuple(self.live_input.lightbar) if self.live_input.lightbar else None,
                 },
                 "logs": list(self.logs),
             }
@@ -996,8 +997,16 @@ def make_http_handler(daemon: RelayDaemon):
                 self.end_headers()
                 self.wfile.write(html)
                 return
+            if self.path in ("/controller.png", "/controller_light.png"):
+                picture = WEB_INDEX_PATH.with_name(self.path[1:]).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(picture)))
+                self.end_headers()
+                self.wfile.write(picture)
+                return
             if self.path == "/api/menu":
-                self._send_json(200, {"sections": settings_menu.as_json()})
+                self._send_json(200, {"sections": settings_menu.as_json(), "quick": settings_menu.QUICK})
                 return
             if self.path == "/api/status":
                 self._send_json(200, daemon.get_status())

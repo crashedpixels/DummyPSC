@@ -122,6 +122,15 @@ SECTIONS = (
 )
 
 
+# The ones on the first page, too
+QUICK = ("output_mode", "hide_physical_controller", "lightbar_brightness_pct", "suppress_rumble", "idle_disconnect_enabled", "idle_timeout_seconds")
+
+
+def quick() -> list[Setting]:
+    every = {setting.key: setting for section in SECTIONS for setting in section.settings}
+    return [every[key] for key in QUICK]
+
+
 def show_value(setting: Setting, value: float) -> str:
     if not value and setting.zero:
         return setting.zero

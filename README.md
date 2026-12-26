@@ -62,7 +62,8 @@ dummycontroller-gui --simulate
 
 ## Settings
 
-The window shows what the connected controller can do: an Xbox controller has no lightbar settings, and only the
+The window and the web page have the same pages, listed on the left: an overview with the battery and the settings you change most, one page per
+group of settings, and the event log. They show what the connected controller can do: an Xbox controller has no lightbar settings, and only the
 DualSense Edge has the ones for the Edge. Without a controller, most of it is hidden. Changes are saved in
 `~/.config/dummycontroller/config.toml`, except for what games see (PlayStation or Xbox 360), which goes back to the file's when the app
 restarts. `dummycontroller set` can change everything, whatever is connected.
@@ -187,7 +188,8 @@ To stop voltage requests: `dummycontroller set read_battery_voltage off`.
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, and `.desktop` launcher.
-- `dummycontroller/gui.py` — Native PyQt6 desktop GUI (`dummycontroller-gui`) with live telemetry cards, Sony/Xbox switcher, sliders/toggles, and event log.
+- `dummycontroller/gui.py` — Native PyQt6 desktop GUI (`dummycontroller-gui`) with an overview, a page per group of settings, battery tracking, and the event log.
+- `dummycontroller/web/controller.png`, `controller_light.png` — The controller's picture in both, and its light in white, which gets the light bar's color. Same size, transparent background.
 - `dummycontroller/web/index.html` — Lightweight browser monitor served by `dummycontrollerd`.
 - `dummycontroller/combos.py` — Button combinations for other apps (`GET /api/combos`).
 - `dummycontroller/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).

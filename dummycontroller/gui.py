@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QStackedWidget,
     QSystemTrayIcon,
     QTextEdit,
     QVBoxLayout,
@@ -46,92 +47,47 @@ from PyQt6.QtWidgets import (
 )
 
 
-DARK_QSS = """
-QMainWindow, QWidget {
-    background-color: #0f1117;
-    color: #eef1f7;
-    font-family: "Noto Sans", "Inter", sans-serif;
-    font-size: 13px;
-}
-QLabel, QCheckBox, QSlider, QScrollArea, QWidget#Controls {
-    background-color: transparent;
-}
-QFrame#Card {
-    background-color: #181b24;
-    border: 1px solid #2a2f3e;
-    border-radius: 10px;
-}
-QLabel#Title {
-    font-size: 18px;
-    font-weight: 700;
-}
-QLabel#Muted {
-    color: #8b93a7;
-    font-size: 12px;
-}
-QLabel#StatValue {
-    font-size: 20px;
-    font-weight: 700;
-}
-QPushButton {
-    background-color: #232836;
-    border: 1px solid #2a2f3e;
-    border-radius: 7px;
-    padding: 8px 14px;
-    font-weight: 600;
-}
-QComboBox {
-    background-color: #232836;
-    border: 1px solid #2a2f3e;
-    border-radius: 7px;
-    padding: 5px 10px;
-}
-QComboBox QAbstractItemView {
-    background-color: #181b24;
-    selection-background-color: #1e3a5f;
-}
-QPushButton:hover {
-    background-color: #2b3244;
-}
-QLabel#Section {
-    font-size: 14px;
-    font-weight: 700;
-    margin-top: 12px;
-}
-QSlider::groove:horizontal {
-    background-color: #2a2f3e;
-    height: 4px;
-    border-radius: 2px;
-}
-QSlider::sub-page:horizontal {
-    background-color: #3b82f6;
-    border-radius: 2px;
-}
-QSlider::handle:horizontal {
-    background-color: #eef1f7;
-    width: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QFrame#Banner {
-    background-color: #2d2410;
-    border: 1px solid #f59e0b;
-    border-radius: 10px;
-}
-QPushButton#Danger {
-    background-color: #3b1d24;
-    border-color: #ef4444;
-    color: #fca5a5;
-}
-QTextEdit {
-    background-color: #10131a;
-    border: 1px solid #2a2f3e;
-    border-radius: 8px;
-    font-family: monospace;
-    font-size: 11px;
-}
-"""
+# SteamOS's Vapor theme, with the crash logo's gold where Vapor is blue
+BG, SIDE, PANEL, RAISED, LINE = "#151c23", "#1a212a", "#24272c", "#31363b", "#3b4045"
+TEXT, MUTED, FAINT, GOLD, ON_GOLD = "#eff0f1", "#bdc3c7", "#98a1a9", "#f2c21b", "#1f1f26"
+OK, WARN, BAD = "#8fbb57", "#d9954f", "#ec5f6c"
 
+DARK_QSS = f"""
+QMainWindow, QWidget {{ background-color: {BG}; color: {TEXT}; font-family: "Noto Sans", "Inter", sans-serif; font-size: 13px; }}
+QLabel, QCheckBox, QSlider, QScrollArea, QWidget#Controls {{ background-color: transparent; }}
+QWidget#Side {{ background-color: {SIDE}; }}
+QWidget#Side QWidget {{ background-color: transparent; }}
+QFrame#Card {{ background-color: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; }}
+QLabel#Brand {{ font-size: 15px; font-weight: 700; }}
+QLabel#Title {{ font-size: 20px; font-weight: 700; }}
+QLabel#Section {{ font-size: 14px; font-weight: 600; }}
+QLabel#Muted {{ color: {FAINT}; font-size: 12px; }}
+QLabel#StatValue {{ font-size: 26px; font-weight: 700; }}
+QLabel#Count {{ font-size: 16px; font-weight: 600; }}
+QLabel#Badge {{ background-color: {RAISED}; color: {MUTED}; border-radius: 3px; padding: 3px 9px; font-size: 12px; font-weight: 600; }}
+QPushButton {{ background-color: {RAISED}; border: 1px solid {LINE}; border-radius: 4px; padding: 7px 14px; }}
+QPushButton:hover, QPushButton:focus, QComboBox:hover, QComboBox:focus {{ border-color: {FAINT}; }}
+QWidget#Side QPushButton {{ border: 0; border-left: 3px solid transparent; border-radius: 4px; padding: 9px 10px; text-align: left; color: {MUTED}; }}
+QWidget#Side QPushButton:hover, QWidget#Side QPushButton:focus {{ background-color: {RAISED}; color: {TEXT}; }}
+QWidget#Side QPushButton:checked {{ background-color: rgba(242, 194, 27, 38); border-left-color: {GOLD}; color: {TEXT}; font-weight: 600; }}
+QComboBox {{ background-color: {BG}; border: 1px solid {LINE}; border-radius: 4px; padding: 6px 10px; }}
+QComboBox QAbstractItemView {{ background-color: {PANEL}; border: 1px solid {LINE}; selection-background-color: #4b4321; selection-color: {TEXT}; }}
+QSlider::groove:horizontal {{ background-color: {LINE}; height: 4px; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background-color: {GOLD}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background-color: {TEXT}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
+QSlider::handle:horizontal:focus {{ background-color: {GOLD}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; }}
+QScrollBar::handle:vertical {{ background: {LINE}; border-radius: 5px; min-height: 30px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QFrame#Banner {{ background-color: #433527; border: 1px solid {WARN}; border-radius: 6px; }}
+QFrame#Banner QLabel {{ color: #f0c08d; }}
+QMenu {{ background-color: {PANEL}; border: 1px solid {LINE}; padding: 4px; }}
+QMenu::item {{ padding: 6px 22px; }}
+QMenu::item:selected {{ background-color: #4b4321; }}
+QMenu::item:disabled {{ color: {FAINT}; }}
+QToolTip {{ background-color: {RAISED}; color: {TEXT}; border: 1px solid {LINE}; }}
+QTextEdit {{ background-color: {BG}; border: 1px solid {LINE}; border-radius: 4px; font-family: monospace; font-size: 12px; }}
+"""
 
 AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "dummycontroller-gui.desktop"
 
@@ -177,6 +133,68 @@ class ApiClient:
             return json.loads(resp.read().decode("utf-8"))
 
 
+WEB = Path(__file__).parent / "web"  # its pictures are shared with the web page
+
+# Line icons for the sidebar, on a 24 x 24 grid: lines through points, and circles
+ICONS = {
+    "Overview": ([[(4, 11), (12, 4), (20, 11), (20, 20), (4, 20), (4, 11)], [(10, 20), (10, 14), (14, 14), (14, 20)]], []),
+    "Controller": ([[(6, 7), (18, 7), (21, 17), (18, 18), (15, 14), (9, 14), (6, 18), (3, 17), (6, 7)]], [(9, 10.5, 1), (15, 10.5, 1)]),
+    "Light Bar": ([[(12, 2), (12, 4)], [(4.5, 5), (6, 6.5)], [(19.5, 5), (18, 6.5)], [(2, 12), (4, 12)], [(22, 12), (20, 12)], [(9.5, 18), (9.5, 21), (14.5, 21), (14.5, 18)]], [(12, 12, 5)]),
+    "When You Stop Playing": ([[(12, 7), (12, 12), (15.5, 14)]], [(12, 12, 9)]),
+    "Rumble, Triggers and Motion": ([[(3, 9), (3, 15)], [(6, 6), (6, 18)], [(21, 9), (21, 15)], [(18, 6), (18, 18)], [(9.5, 4), (14.5, 4), (14.5, 20), (9.5, 20), (9.5, 4)]], []),
+    "Battery": ([[(2, 7), (19, 7), (19, 17), (2, 17), (2, 7)], [(22, 10), (22, 14)], [(6, 10), (6, 14)], [(10, 10), (10, 14)]], []),
+    "Event Log": ([[(8, 6), (20, 6)], [(8, 12), (20, 12)], [(8, 18), (20, 18)]], [(4, 6, 0.6), (4, 12, 0.6), (4, 18, 0.6)]),
+}
+
+
+def line_icon(name: str) -> QIcon:
+    icon = QIcon()
+    lines, circles = ICONS[name]
+    for color, state in ((MUTED, QIcon.State.Off), (GOLD, QIcon.State.On)):
+        pixmap = QPixmap(48, 48)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(2, 2)
+        p.setPen(QPen(QColor(color), 1.8, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
+        for line in lines:
+            p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in line]))
+        for x, y, radius in circles:
+            p.drawEllipse(QPointF(x, y), radius, radius)
+        p.end()
+        icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
+    return icon
+
+
+class ControllerPicture(QWidget):
+    """The controller, with its light in the color it has now."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._picture, self._mask = QPixmap(str(WEB / "controller.png")), QPixmap(str(WEB / "controller_light.png"))
+        self._light: str | None = None
+        self.setObjectName("Controls")
+        self.setMinimumSize(250, 170)
+
+    def show_light(self, color: str | None) -> None:
+        if color != self._light:
+            self._light = color
+            self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        size = self._picture.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        box = QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2, size.width(), size.height())
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawPixmap(box, self._picture, QRectF(self._picture.rect()))
+        if self._light:
+            light = QPixmap(self._mask)
+            tint = QPainter(light)
+            tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+            tint.fillRect(light.rect(), QColor(self._light))
+            tint.end()
+            p.drawPixmap(box, light, QRectF(light.rect()))
+
 
 class BatteryChartWidget(QWidget):
     """Lightweight native QPainter battery-history sparkline (zero extra deps)."""
@@ -212,20 +230,20 @@ class BatteryChartWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
         h = self.height()
-        painter.fillRect(0, 0, w, h, QColor("#10131a"))
-        painter.setPen(QPen(QColor("#2a2f3e"), 1))
-        painter.drawRoundedRect(0, 0, w - 1, h - 1, 8, 8)
+        painter.fillRect(0, 0, w, h, QColor(BG))
+        painter.setPen(QPen(QColor(LINE), 1))
+        painter.drawRoundedRect(0, 0, w - 1, h - 1, 4, 4)
 
         # Horizontal 50% guide
-        painter.setPen(QPen(QColor("#1f2432"), 1, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(QColor(LINE), 1, Qt.PenStyle.DashLine))
         painter.drawLine(10, h // 2, w - 10, h // 2)
 
         if len(self._points) < 2:
-            painter.setPen(QColor("#8b93a7"))
+            painter.setPen(QColor(FAINT))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Collecting battery samples…")
             return
 
-        pen = QPen(QColor("#10b981"), 2.5)
+        pen = QPen(QColor(OK), 2.5)
         painter.setPen(pen)
         n = len(self._points)
         pad_x, pad_y = 12.0, 12.0
@@ -241,19 +259,19 @@ class BatteryChartWidget(QWidget):
         if self._mouse_x is None:
             return
         i = max(0, min(n - 1, round((self._mouse_x - pad_x) / usable_w * (n - 1))))
-        painter.setPen(QPen(QColor("#4b5368"), 1))
+        painter.setPen(QPen(QColor(FAINT), 1))
         painter.drawLine(QPointF(pts[i].x(), 1), QPointF(pts[i].x(), h - 2))
-        painter.setPen(QPen(QColor("#10131a"), 2))
-        painter.setBrush(QColor("#10b981"))
+        painter.setPen(QPen(QColor(BG), 2))
+        painter.setBrush(QColor(OK))
         painter.drawEllipse(pts[i], 5, 5)
         text = self.point_text(i)
         box_w, box_h = painter.fontMetrics().horizontalAdvance(text) + 16, painter.fontMetrics().height() + 8
         x = max(4.0, min(w - box_w - 4.0, pts[i].x() - box_w / 2))
         y = pts[i].y() - box_h - 10 if pts[i].y() > h / 2 else pts[i].y() + 10  # never over the point
-        painter.setPen(QPen(QColor("#3a4157"), 1))
-        painter.setBrush(QColor("#222736"))
+        painter.setPen(QPen(QColor(LINE), 1))
+        painter.setBrush(QColor(RAISED))
         painter.drawRoundedRect(QRectF(x, y, box_w, box_h), 5, 5)
-        painter.setPen(QColor("#eef1f7"))
+        painter.setPen(QColor(TEXT))
         painter.drawText(QRectF(x, y, box_w, box_h), Qt.AlignmentFlag.AlignCenter, text)
 
 
@@ -267,6 +285,10 @@ def time_ago(seconds: float) -> str:
         return f"{minutes // 60} h {minutes % 60} min ago"
     days = minutes // (24 * 60)
     return f"{days} day{'s' if days > 1 else ''} ago"
+
+
+def time_left(seconds: float) -> str:
+    return f"{round(seconds / 60)} min" if seconds >= 90 else f"{round(seconds)} s"
 
 
 def app_icon(battery_pct: int | None = None, charging: bool = False) -> QIcon:
@@ -291,7 +313,7 @@ def app_icon(battery_pct: int | None = None, charging: bool = False) -> QIcon:
         p.drawRoundedRect(QRectF(220, 168, 26, 44), 8, 8)
         p.setBrush(QColor("#111214"))
         p.drawRoundedRect(QRectF(28, 152, 180, 76), 10, 10)
-        p.setBrush(QColor("#22c55e" if charging or battery_pct > 40 else "#f59e0b" if battery_pct > 15 else "#ef4444"))
+        p.setBrush(QColor(OK if charging or battery_pct > 40 else WARN if battery_pct > 15 else BAD))
         p.drawRoundedRect(QRectF(34, 158, max(14.0, 168 * battery_pct / 100), 64), 6, 6)
         if charging:
             p.setPen(QPen(QColor("#111214"), 10, join=Qt.PenJoinStyle.RoundJoin))
@@ -387,11 +409,11 @@ class Switch(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         body = QRectF(1, self.height() / 2 - 9, 34, 18)
-        p.setPen(QPen(QColor("#93c5fd" if self.hasFocus() else "#3b82f6" if self.isChecked() else "#4a5268"), 1))
-        p.setBrush(QColor("#3b82f6" if self.isChecked() else "#232836"))
+        p.setPen(QPen(QColor(TEXT if self.hasFocus() else GOLD if self.isChecked() else FAINT), 1))
+        p.setBrush(QColor(GOLD if self.isChecked() else BG))
         p.drawRoundedRect(body, 9, 9)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#eef1f7" if self.isChecked() else "#8b93a7"))
+        p.setBrush(QColor(ON_GOLD if self.isChecked() else MUTED))
         p.drawEllipse(QPointF(body.right() - 9 if self.isChecked() else body.left() + 9, body.center().y()), 6, 6)
 
 
@@ -404,7 +426,7 @@ class SettingRow(QWidget):
         self.setObjectName("Controls")
         self._change = lambda value: change({setting.key: value})
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 3, 0, 3)
+        lay.setContentsMargins(0, 6, 0, 6)
         words = QVBoxLayout()
         words.setSpacing(0)
         words.addWidget(QLabel(setting.label))
@@ -473,7 +495,7 @@ class SettingRow(QWidget):
     def _show_color(self, value, _status: dict) -> None:
         self._color = value or self._color
         self.box.setChecked(bool(value))
-        border = "#eef1f7" if value else "#2a2f3e"
+        border = TEXT if value else LINE
         self.swatch.setStyleSheet(f"background-color: {self._color}; border: 1px solid {border}; padding: 0;")
 
     def _build_slider(self, lay: QHBoxLayout) -> None:
@@ -516,7 +538,7 @@ class ControllerWindow(QMainWindow):
         self._syncing = False
         self._quitting = False
         self.setWindowTitle("DummyController")
-        self.resize(960, 800)
+        self.resize(1020, 760)
         self._build_ui()
         self._build_tray()
 
@@ -670,156 +692,184 @@ class ControllerWindow(QMainWindow):
         if hasattr(self, "timer"):
             self.timer.setInterval(ms)
 
-    def _stat_card(self, label_text: str) -> tuple[QFrame, QLabel, QLabel]:
+    def _card(self, title: str = "", *buttons: QPushButton) -> tuple[QFrame, QVBoxLayout]:
         frame = QFrame()
         frame.setObjectName("Card")
         lay = QVBoxLayout(frame)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lbl = QLabel(label_text.upper())
-        lbl.setObjectName("Muted")
-        val = QLabel("—")
-        val.setObjectName("StatValue")
-        sub = QLabel("")
-        sub.setObjectName("Muted")
-        lay.addWidget(lbl)
-        lay.addWidget(val)
-        lay.addWidget(sub)
-        return frame, val, sub
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(6)
+        if title:
+            head = QHBoxLayout()
+            head.addWidget(self._label(title, "Section"), stretch=1)
+            for button in buttons:
+                head.addWidget(button)
+            lay.addLayout(head)
+        return frame, lay
+
+    def _label(self, text: str = "", kind: str = "Muted") -> QLabel:
+        label = QLabel(text)
+        label.setObjectName(kind)
+        label.setWordWrap(kind == "Muted")
+        return label
+
+    def _button(self, text: str, clicked) -> QPushButton:
+        button = QPushButton(text)
+        button.clicked.connect(clicked)
+        return button
+
+    def _page(self, name: str, title: str = "") -> QVBoxLayout:
+        """A page and its button in the sidebar. It scrolls when the window is too short for it."""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inside = QWidget()
+        inside.setObjectName("Controls")
+        scroll.setWidget(inside)
+        lay = QVBoxLayout(inside)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(14)
+        lay.addWidget(self._label(title or name, "Title"))
+        button = QPushButton(line_icon(name), name if len(name) < 24 else name.split(",")[0] + " and More")
+        button.setToolTip(name if len(name) >= 24 else "")
+        button.setIconSize(QSize(20, 20))
+        button.setCheckable(True)
+        button.setAutoExclusive(True)
+        button.clicked.connect(lambda: self.pages.setCurrentWidget(scroll))
+        self.nav[name] = button
+        self.side.addWidget(button)
+        self.pages.addWidget(scroll)
+        return lay
 
     def _build_ui(self) -> None:
         root = QWidget()
         self.setCentralWidget(root)
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(18, 18, 18, 18)
-        outer.setSpacing(14)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        # Header
-        hdr = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title = QLabel("DummyController")
-        title.setObjectName("Title")
-        self.lbl_ctrl = QLabel("Connecting to the controller service…")
-        self.lbl_ctrl.setObjectName("Muted")
-        self.lbl_ctrl.setWordWrap(True)
-        self.lbl_ctrl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        title_box.addWidget(title)
-        title_box.addWidget(self.lbl_ctrl)
+        side = QWidget()
+        side.setObjectName("Side")
+        side.setFixedWidth(226)
+        self.side = QVBoxLayout(side)
+        self.side.setContentsMargins(10, 16, 10, 14)
+        self.side.setSpacing(3)
+        brand = QHBoxLayout()
         logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(44, 44))
-        hdr.addWidget(logo)
-        hdr.addSpacing(6)
-        hdr.addLayout(title_box, stretch=1)
-        self.lbl_badge = QLabel("OFFLINE")
-        hdr.addWidget(self.lbl_badge)
-        outer.addLayout(hdr)
-        outer.addWidget(self._setup_banner())
+        logo.setPixmap(app_icon().pixmap(30, 30))
+        brand.addWidget(logo)
+        brand.addWidget(self._label("DummyController", "Brand"), stretch=1)
+        self.side.addLayout(brand)
+        self.side.addSpacing(12)
+        outer.addWidget(side)
 
-        # Stat cards
-        stats_row = QHBoxLayout()
-        c1, self.val_bat, self.sub_bat = self._stat_card("Battery")
-        c2, self.val_hz, self.sub_hz = self._stat_card("Packet Rate")
-        c3, self.val_saved, self.sub_saved = self._stat_card("TX Saved")
-        c4, self.val_idle, self.sub_idle = self._stat_card("Idle Shutdown")
-        for c in (c1, c2, c3, c4):
-            stats_row.addWidget(c)
-        outer.addLayout(stats_row)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        top = QVBoxLayout()
+        top.setContentsMargins(24, 0, 24, 0)
+        top.addWidget(self._setup_banner())
+        right.addLayout(top)
+        self.pages = QStackedWidget()
+        right.addWidget(self.pages, stretch=1)
+        outer.addLayout(right, stretch=1)
 
-        # Main panels
-        panels = QHBoxLayout()
-        panels.setSpacing(14)
-
-        # Left: controls
-        ctrl_card = QFrame()
-        ctrl_card.setObjectName("Card")
-        ctrl_card.setMinimumWidth(480)
-        # Scrolls when the screen is too short for all the controls
-        card_lay = QVBoxLayout(ctrl_card)
-        card_lay.setContentsMargins(1, 1, 1, 1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        controls = QWidget()
-        controls.setObjectName("Controls")
-        scroll.setWidget(controls)
-        card_lay.addWidget(scroll)
-        ctrl_lay = QVBoxLayout(controls)
-        ctrl_lay.setContentsMargins(16, 14, 16, 14)
-        ctrl_lay.setSpacing(4)
-
-        self.lbl_model = QLabel("No Controller Connected")
-        self.lbl_model.setObjectName("Title")
-        self.lbl_connect = QLabel("Connect one and its settings show up here.")
-        self.lbl_connect.setObjectName("Muted")
-        self.lbl_connect.setWordWrap(True)
-        ctrl_lay.addWidget(self.lbl_model)
-        ctrl_lay.addWidget(self.lbl_connect)
-        self.rows: list[tuple[QLabel, list[SettingRow]]] = []
+        self.nav: dict[str, QPushButton] = {}
+        self.rows: list[tuple[QWidget | None, list[SettingRow]]] = []  # what to hide when none of the rows show, and the rows
+        self._build_overview()
         for section in settings_menu.SECTIONS:
-            heading = QLabel(section.title)
-            heading.setObjectName("Section")
-            ctrl_lay.addWidget(heading)
+            page = self._page(section.title)
+            card, lay = self._card()
             rows = []
             for setting in section.settings:
-                row = SettingRow(setting, self._set_cfg)
-                ctrl_lay.addWidget(row)
-                rows.append(row)
+                rows.append(SettingRow(setting, self._set_cfg))
+                lay.addWidget(rows[-1])
                 if setting.key == "lightbar_source":
-                    self.lbl_rgb = QLabel()
-                    self.lbl_rgb.setObjectName("Muted")
-                    self.lbl_rgb.setWordWrap(True)
-                    ctrl_lay.addWidget(self.lbl_rgb)
-            self.rows.append((heading, rows))
-        ctrl_lay.addStretch()
+                    self.lbl_rgb = self._label()
+                    lay.addWidget(self.lbl_rgb)
+            page.addWidget(card)
+            if section.title == "Battery":
+                self._build_battery(page)
+                self.rows.append((card, rows))
+            else:
+                self.rows.append((self.nav[section.title], rows))
+            page.addStretch()
+        self._build_log()
+        self.side.addStretch()
+        self.lbl_badge = self._label("Offline", "Badge")
+        self.side.addWidget(self.lbl_badge, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.nav["Overview"].setChecked(True)
 
-        actions = QHBoxLayout()
-        self.btn_disc = QPushButton("Disconnect Controller")
-        self.btn_disc.setObjectName("Danger")
-        self.btn_disc.clicked.connect(self._disconnect_now)
-        btn_reset = QPushButton("Reset Counters")
-        btn_reset.clicked.connect(self._reset_stats)
-        actions.addWidget(self.btn_disc)
-        actions.addWidget(btn_reset)
-        actions.addStretch()
-        ctrl_lay.addLayout(actions)
+    def _build_overview(self) -> None:
+        page = self._page("Overview", "No Controller Connected")
+        self.lbl_model = page.itemAt(0).widget()
+        head = QHBoxLayout()
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        page.removeWidget(self.lbl_model)
+        words.addWidget(self.lbl_model)
+        self.lbl_ctrl = self._label("Connecting to the controller service…")
+        self.lbl_ctrl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        words.addWidget(self.lbl_ctrl)
+        head.addLayout(words, stretch=1)
+        self.btn_disc = self._button("Turn Off Now", self._disconnect_now)
+        head.addWidget(self.btn_disc, alignment=Qt.AlignmentFlag.AlignTop)
+        page.addLayout(head)
 
-        panels.addWidget(ctrl_card, stretch=3)
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        card, lay = self._card()
+        self.picture = ControllerPicture()
+        lay.addWidget(self.picture, stretch=1)
+        level = QHBoxLayout()
+        self.val_bat = self._label("—", "StatValue")
+        level.addWidget(self.val_bat)
+        self.sub_bat = self._label()
+        level.addWidget(self.sub_bat, stretch=1)
+        lay.addLayout(level)
+        self.lbl_idle = self._label()
+        lay.addWidget(self.lbl_idle)
+        cards.addWidget(card, stretch=2)
+        card, lay = self._card("Quick Settings")
+        rows = [SettingRow(setting, self._set_cfg) for setting in settings_menu.quick()]
+        for row in rows:
+            lay.addWidget(row)
+        lay.addStretch()
+        self.rows.append((None, rows))
+        cards.addWidget(card, stretch=3)
+        page.addLayout(cards)
 
-        # Right: battery tracking + event log
-        right_col = QVBoxLayout()
-        right_col.setSpacing(12)
+        card, lay = self._card("Battery")
+        self.small_chart = BatteryChartWidget()
+        lay.addWidget(self.small_chart)
+        page.addWidget(card)
+        page.addStretch()
 
-        bat_card = QFrame()
-        bat_card.setObjectName("Card")
-        bat_lay = QVBoxLayout(bat_card)
-        bat_lay.setContentsMargins(16, 14, 16, 14)
-        bat_hdr = QHBoxLayout()
-        bat_hdr.addWidget(QLabel("Battery Tracking"))
-        bat_hdr.addStretch()
-        btn_clr_bat = QPushButton("Clear")
-        btn_clr_bat.clicked.connect(self._clear_battery)
-        bat_hdr.addWidget(btn_clr_bat)
-        bat_lay.addLayout(bat_hdr)
-        self.lbl_bat_track = QLabel("Waiting for samples…")
-        self.lbl_bat_track.setObjectName("Muted")
-        self.lbl_bat_track.setWordWrap(True)
-        bat_lay.addWidget(self.lbl_bat_track)
+    def _build_battery(self, page: QVBoxLayout) -> None:
+        card, lay = self._card("Battery Tracking", self._button("Clear", self._clear_battery))
+        self.lbl_bat_track = self._label("Waiting for samples…")
+        lay.addWidget(self.lbl_bat_track)
         self.bat_chart = BatteryChartWidget()
-        bat_lay.addWidget(self.bat_chart)
-        right_col.addWidget(bat_card)
+        self.bat_chart.setMinimumHeight(200)
+        lay.addWidget(self.bat_chart)
+        page.insertWidget(1, card)
 
-        log_card = QFrame()
-        log_card.setObjectName("Card")
-        log_lay = QVBoxLayout(log_card)
-        log_lay.setContentsMargins(16, 14, 16, 14)
-        log_lay.addWidget(QLabel("Event Log"))
+    def _build_log(self) -> None:
+        page = self._page("Event Log")
+        card, lay = self._card("Traffic", self._button("Reset Counters", self._reset_stats))
+        counts = QHBoxLayout()
+        self.val_hz, self.val_saved = self._label("—", "Count"), self._label("—", "Count")
+        self.sub_saved = self._label()
+        for value, note in ((self.val_hz, self._label("Packets in / out")), (self.val_saved, self.sub_saved)):
+            box = QVBoxLayout()
+            box.setSpacing(0)
+            box.addWidget(value)
+            box.addWidget(note)
+            counts.addLayout(box, stretch=1)
+        lay.addLayout(counts)
+        page.addWidget(card)
         self.log_box = QTextEdit()
         self.log_box.setReadOnly(True)
-        log_lay.addWidget(self.log_box)
-        right_col.addWidget(log_card, stretch=1)
-
-        panels.addLayout(right_col, stretch=2)
-
-        outer.addLayout(panels)
+        self.log_box.setMinimumHeight(240)
+        page.addWidget(self.log_box, stretch=1)
 
     def _set_cfg(self, patch: dict) -> None:
         if self._syncing:
@@ -855,10 +905,10 @@ class ControllerWindow(QMainWindow):
         try:
             d = self.api.get_status()
         except urllib.error.URLError as exc:
-            self.lbl_badge.setText("DAEMON OFFLINE")
+            self.lbl_badge.setText("Offline")
             self._show_battery_in_tray(None)
             if self._daemon and time.monotonic() - self._started < 20 and not self._daemon.error:
-                self.lbl_badge.setText("STARTING")
+                self.lbl_badge.setText("Starting")
                 self.lbl_ctrl.setText("Starting the controller service…")
             else:
                 reason = self._daemon.error if self._daemon and self._daemon.error else exc.reason
@@ -869,7 +919,7 @@ class ControllerWindow(QMainWindow):
         try:
             self._show_status(d)
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
-            self.lbl_badge.setText("INCOMPATIBLE DAEMON")
+            self.lbl_badge.setText("Incompatible")
             self.lbl_ctrl.setText(f"Unexpected answer from the controller service ({exc!r})")
 
     def _show_settings(self, d: dict) -> None:
@@ -878,18 +928,21 @@ class ControllerWindow(QMainWindow):
         if "capabilities" not in d:  # an older daemon
             can = [row.setting.needs for _, rows in self.rows for row in rows]
         self.lbl_model.setText(c.get("short_name", c["name"]) if c else "No Controller Connected")
-        self.lbl_connect.setVisible(not c)
+        self.picture.show_light(d["telemetry"].get("lightbar_color") if can and "lightbar" in can else None)
         self.btn_disc.setVisible(bool(c) and c["bus"] == "bluetooth")
         rgb = (d.get("rgb") or {}).get("message", "") if can and "lightbar" in can else ""
         self.lbl_rgb.setText(rgb)
         self.lbl_rgb.setVisible(bool(rgb))
-        for heading, rows in self.rows:
+        for holder, rows in self.rows:
             shown = [row for row in rows if settings_menu.is_shown(row.setting, can, d["config"])]
             for row in rows:
                 if row in shown:
                     row.show_value(d)
                 row.setVisible(row in shown)
-            heading.setVisible(bool(shown))
+            if holder:
+                holder.setVisible(bool(shown))
+                if not shown and isinstance(holder, QPushButton) and holder.isChecked():  # its controller has gone
+                    self.nav["Overview"].click()
 
     def _show_battery_in_tray(self, telemetry: dict | None) -> None:
         pct = telemetry["battery_pct"] if telemetry else None
@@ -910,12 +963,12 @@ class ControllerWindow(QMainWindow):
         c = d.get("controller")
         t = d["telemetry"]
 
-        sim_prefix = "SIM · " if d.get("simulate") else ""
-        self.lbl_badge.setText(sim_prefix + ("XBOX 360 MODE" if d["active_mode"] == "xbox" else "NATIVE SONY MODE"))
+        sim_prefix = "Trial · " if d.get("simulate") else ""
+        self.lbl_badge.setText(sim_prefix + ("Shown as Xbox 360" if d["active_mode"] == "xbox" else "Shown as PlayStation"))
         self.lbl_ctrl.setText(
             f"{c['name']} · {c['vid']}:{c['pid']} · {c['uniq'] or 'no MAC'} ({c['bus']})"
             if c
-            else "No controller connected"
+            else "Connect one and its settings show up here."
         )
         if d.get("physical_hidden"):
             self.lbl_ctrl.setText(f"{self.lbl_ctrl.text()} · hidden from Steam (checked)")
@@ -932,14 +985,12 @@ class ControllerWindow(QMainWindow):
         self.val_bat.setText(f"{t['battery_pct']}%" if t["battery_pct"] is not None else "—")
         volts = f" · {t['voltage_mv'] / 1000:.2f} V" if t.get("voltage_mv") else ""
         self.sub_bat.setText(("Charging" if t["charging"] else "On battery") + volts)
-        self.val_hz.setText(f"{t['input_hz']} / {t['output_hz']} Hz")
-        self.sub_hz.setText("Input / Output TX")
+        self.val_hz.setText(f"{t['input_hz']} / {t['output_hz']} per second")
         saved = t["output_packets_deduped"] + t["output_packets_throttled"]
-        self.val_saved.setText(f"{saved:,}")
-        self.sub_saved.setText(f"{t['output_packets_deduped']} deduped · {t['output_packets_throttled']} throttled")
+        self.val_saved.setText(f"{saved:,} not sent")
+        self.sub_saved.setText(f"{t['output_packets_deduped']} repeated · {t['output_packets_throttled']} over the limit")
         rem = t["idle_remaining_seconds"]
-        self.val_idle.setText(f"{round(rem)}s" if rem is not None else "Off")
-        self.sub_idle.setText(f"Lightbar: {t['effective_lightbar_pct']}%")
+        self.lbl_idle.setText(f"Turns off in {time_left(rem)} unless you play" if c and rem is not None else "")
 
         self._syncing = True
         try:
@@ -960,6 +1011,9 @@ class ControllerWindow(QMainWindow):
             power = f"\n≈{s['estimated_current_ma']} mA / {s['estimated_power_w']} W (estimated)" if s.get("estimated_current_ma") is not None else ""
             self.lbl_bat_track.setText(f"Drain: {drain} · Est: {eta} · Drop: {s['session_drop_pct']}% · {s['samples']} pts{power}")
             self.bat_chart.set_history(b["history"])
+            self.small_chart.set_history(b["history"])
+            if s["estimated_minutes_left"] is not None and not d["telemetry"]["charging"]:
+                self.sub_bat.setText(f"About {eta}{volts}")
         except urllib.error.URLError as exc:
             self.lbl_bat_track.setText(f"Battery API unavailable ({exc.reason})")
 

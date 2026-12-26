@@ -22,4 +22,4 @@ dummycontroller-gui = "dummycontroller.gui:main"
 include = ["dummycontroller*"]
 
 [tool.setuptools.package-data]
-dummycontroller = ["web/*.html", "web/*.js"]
+dummycontroller = ["web/*.html", "web/*.js", "web/*.png"]
