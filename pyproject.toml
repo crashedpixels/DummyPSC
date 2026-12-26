@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "psctrl"
+name = "dummycontroller"
 version = "0.7.2"
 description = "Linux PlayStation, Xbox and Switch Pro controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and desktop GUI"
 requires-python = ">=3.11"
@@ -14,12 +14,12 @@ license = { text = "GPL-3.0-only" }
 gui = ["PyQt6>=6.4"]
 
 [project.scripts]
-psctrl = "psctrl.cli:main"
-psctrld = "psctrl.daemon:main"
-psctrl-gui = "psctrl.gui:main"
+dummycontroller = "dummycontroller.cli:main"
+dummycontrollerd = "dummycontroller.daemon:main"
+dummycontroller-gui = "dummycontroller.gui:main"
 
 [tool.setuptools.packages.find]
-include = ["psctrl*"]
+include = ["dummycontroller*"]
 
 [tool.setuptools.package-data]
-psctrl = ["web/*.html"]
+dummycontroller = ["web/*.html", "web/*.js"]

@@ -1,4 +1,4 @@
-"""CLI client to query and toggle a running psctrld daemon over localhost HTTP API."""
+"""CLI client to query and toggle the running DummyController daemon over localhost HTTP API."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _parse_value(raw: str):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="psctrl", description="Control a running psctrld daemon")
+    parser = argparse.ArgumentParser(prog="dummycontroller", description="Control the running DummyController daemon")
     parser.add_argument("--url", default="http://127.0.0.1:8741", help="Daemon API base URL")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -73,10 +73,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Unknown command")
             return 2
     except urllib.error.HTTPError as exc:
-        print(f"psctrld refused: {exc.read().decode('utf-8', 'replace')}", file=sys.stderr)
+        print(f"DummyController refused: {exc.read().decode('utf-8', 'replace')}", file=sys.stderr)
         return 1
     except urllib.error.URLError as exc:
-        print(f"Could not reach psctrld at {args.url}: {exc}", file=sys.stderr)
+        print(f"Could not reach DummyController at {args.url}: {exc}", file=sys.stderr)
         return 1
 
     print(json.dumps(res, indent=2))

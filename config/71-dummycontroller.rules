@@ -1,4 +1,4 @@
-# Device access for psctrl.
+# Device access for DummyController.
 # TAG+="uaccess" gives access to whoever is logged in at the screen, without needing the
 # 'input' group. It only works in files numbered below 73.
 
@@ -9,7 +9,7 @@ KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", TAG+="uaccess"
 # Raw access to Sony controllers: DS3, DS4 v1, DS4 v2, DS4 dongle, DualSense, DualSense Edge.
 # Matched by HID device name (bus:vendor:product.instance), because Bluetooth controllers
 # have no idVendor/idProduct attributes. This includes our virtual one, which Steam opens.
-# While psctrl runs, 72-psctrl-hide.rules overrides this for the real controller.
+# While DummyController runs, 72-dummycontroller-hide.rules overrides this for the real controller.
 KERNEL=="hidraw*", KERNELS=="*:054C:0268.*", GROUP="input", MODE="0660", TAG+="uaccess"
 KERNEL=="hidraw*", KERNELS=="*:054C:05C4.*", GROUP="input", MODE="0660", TAG+="uaccess"
 KERNEL=="hidraw*", KERNELS=="*:054C:09CC.*", GROUP="input", MODE="0660", TAG+="uaccess"

@@ -396,6 +396,10 @@ def parse_color(value: str) -> tuple[int, int, int] | None:
     return tuple(bytes.fromhex(value.lstrip("#"))) if value else None
 
 
+def has_lightbar(model: ControllerModel) -> bool:
+    return model in _DS4_MODELS or model in _DS5_MODELS
+
+
 def _lightbar_field(model: ControllerModel, report: bytes) -> tuple[int, int, int] | None:
     """(flag byte, flag bit, offset of RGB) of an output report, or None if it has no lightbar."""
     if model in _DS4_MODELS:

@@ -10,11 +10,11 @@ import sys
 from .hiding import SOCKET_PATH
 
 SYSTEM_FILES = {
-    "71-psctrl.rules": Path("/etc/udev/rules.d/71-psctrl.rules"),
-    "72-psctrl-hide.rules": Path("/etc/udev/rules.d/72-psctrl-hide.rules"),
-    "psctrl-hide": Path("/usr/local/lib/psctrl/psctrl-hide"),
-    "psctrl-hide.socket": Path("/etc/systemd/system/psctrl-hide.socket"),
-    "psctrl-hide.service": Path("/etc/systemd/system/psctrl-hide.service"),
+    "71-dummycontroller.rules": Path("/etc/udev/rules.d/71-dummycontroller.rules"),
+    "72-dummycontroller-hide.rules": Path("/etc/udev/rules.d/72-dummycontroller-hide.rules"),
+    "dummycontroller-hide": Path("/usr/local/lib/dummycontroller/dummycontroller-hide"),
+    "dummycontroller-hide.socket": Path("/etc/systemd/system/dummycontroller-hide.socket"),
+    "dummycontroller-hide.service": Path("/etc/systemd/system/dummycontroller-hide.service"),
 }
 
 
@@ -22,7 +22,7 @@ def share_dir() -> Path | None:
     """The AppImage's own files, or None when we are not an AppImage."""
     if not os.environ.get("APPIMAGE") or not getattr(sys, "frozen", False):
         return None
-    share = Path(sys.executable).resolve().parents[2] / "share" / "psctrl"
+    share = Path(sys.executable).resolve().parents[2] / "share" / "dummycontroller"
     return share if (share / "setup.sh").exists() else None
 
 
@@ -39,7 +39,7 @@ def system_ready(share: Path) -> bool:
 
 
 def installed_app() -> Path:
-    return Path.home() / ".local" / "bin" / "psctrl.AppImage"
+    return Path.home() / ".local" / "bin" / "DummyController.AppImage"
 
 
 def app_ready() -> bool:

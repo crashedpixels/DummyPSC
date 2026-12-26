@@ -1,16 +1,16 @@
 #!/usr/bin/python3 -I
-"""Root helper that hides the real controller while psctrld is connected.
+"""Root helper that hides the real controller while the DummyController daemon is connected.
 
-psctrld and Steam run as the same user, so file permissions alone cannot tell them
+the DummyController daemon and Steam run as the same user, so file permissions alone cannot tell them
 apart. While a client is connected to our socket, this helper makes the real
-controller's device nodes root-only (72-psctrl-hide.rules, switched on by FLAG) and
-hands psctrld an open descriptor instead. When the last client goes, however it ends,
+controller's device nodes root-only (72-dummycontroller-hide.rules, switched on by FLAG) and
+hands the DummyController daemon an open descriptor instead. When the last client goes, however it ends,
 the controller becomes a normal one again.
 
 Changing permissions does not affect programs that already have the device open, so the
 controller is re-registered with its driver, which closes it everywhere.
 
-Installed root-owned and started by psctrl-hide.socket. Standard library only.
+Installed root-owned and started by dummycontroller-hide.socket. Standard library only.
 """
 
 import grp
@@ -25,16 +25,16 @@ import subprocess
 import sys
 import time
 
-FLAG = Path("/run/psctrl/hide")
+FLAG = Path("/run/dummycontroller/hide")
 HID_DEVICES = Path("/sys/bus/hid/devices")
 HIDRAW = Path("/sys/class/hidraw")
 INPUT = Path("/sys/class/input")
-# PlayStation, Xbox on Bluetooth, and Switch Pro; the same list as in 72-psctrl-hide.rules
+# PlayStation, Xbox on Bluetooth, and Switch Pro; the same list as in 72-dummycontroller-hide.rules
 KNOWN_ID = re.compile(
     r"^HID_ID=[0-9A-F]{4}:0000(054C:0000(0268|05C4|09CC|0BA0|0CE6|0DF2)"
     r"|045E:0000(02E0|02FD|0B00|0B05|0B0A|0B13|0B20|0B21|0B22)|057E:00002009)$", re.M)
 SEAT = Path("/run/systemd/seats/seat0")
-GRACE_SECONDS = 3.0  # keep hiding across a psctrld restart
+GRACE_SECONDS = 3.0  # keep hiding across a restart of the daemon
 retried: set[str] = set()
 
 
@@ -61,7 +61,7 @@ def is_real_controller(device: Path) -> bool:
         uevent = (device / "uevent").read_text(errors="replace")
     except OSError:
         return False
-    return bool(KNOWN_ID.search(uevent)) and "HID_PHYS=psctrl/uhid" not in uevent.splitlines()
+    return bool(KNOWN_ID.search(uevent)) and "HID_PHYS=dummycontroller/uhid" not in uevent.splitlines()
 
 
 def is_usb_xbox(device: Path) -> bool:
@@ -156,13 +156,13 @@ def answer(client: socket.socket, name: str) -> None:
         return
     usb_xbox = is_usb_xbox(device)
     if not usb_xbox and not is_real_controller(device):
-        client.send(b"error: not a controller that psctrl knows")
+        client.send(b"error: not a controller that DummyController knows")
         return
     device = device.resolve()
     lock_nodes(device)
     others = holders(node)
     if others and usb_xbox:
-        others = []  # psctrld grabs it, so whoever has it open gets nothing from it
+        others = []  # the daemon grabs it, so whoever has it open gets nothing from it
     if others and device.name not in retried:
         # It was opened before it was locked. Once per controller, so this cannot go in circles
         retried.add(device.name)
@@ -224,7 +224,7 @@ def main() -> int:
         restore()
         return 0
     if os.environ.get("LISTEN_FDS") != "1":
-        print("Start this through psctrl-hide.socket", file=sys.stderr)
+        print("Start this through dummycontroller-hide.socket", file=sys.stderr)
         return 2
     try:
         serve(socket.socket(fileno=3))

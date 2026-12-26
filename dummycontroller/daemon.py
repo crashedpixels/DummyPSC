@@ -1,4 +1,4 @@
-"""psctrld — Linux controller relay daemon with live web monitor and REST API."""
+"""DummyController daemon — Linux controller relay daemon with live web monitor and REST API."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ import threading
 import time
 import tomllib
 
-from . import __version__, gamepads
-from .battery import BatteryTracker, read_sysfs_battery
+from . import __version__, from_psctrl, gamepads, settings_menu
+from .battery import DEFAULT_DB_PATH, BatteryTracker, read_sysfs_battery
 from .combos import ComboWatcher
 from .hiding import ControllerHider, other_holders, reachable_nodes
 from .lightbar import REACT_FADE_SECONDS, STEPS_PER_SECOND, effect_color, push, uses_color
@@ -35,6 +35,7 @@ from .protocol import (
     build_battery_voltage_request,
     build_lightbar_report,
     build_rumble_report,
+    has_lightbar,
     identify_sony_model,
     mask_input_imu,
     output_report_color,
@@ -47,15 +48,16 @@ from .protocol import (
     transform_output_report,
     virtual_uniq,
 )
+from .rgb_sources import RgbFollower
 from .virtual_devices import BUS_BLUETOOTH, UhidDevice, XboxUinputDevice
 
 VOLTAGE_POLL_SECONDS = 60.0
 VOLTAGE_MAX_FAILURES = 3
 HIDE_RETRY_SECONDS = 30.0
 
-# Changes to these are written to the config file; the rest last until a restart
 COMBO_WAIT_SECONDS = 25.0
-SAVED_SETTINGS = {"lightbar_color", "lightbar_effect", "lightbar_second_color", "lightbar_effect_speed_pct", "hide_physical_controller", "switch_buttons_by_label"}
+# Other apps switch these for a game or a moment, so they last until a restart. The rest is written to the config file
+NOT_SAVED = {"output_mode"}
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
 
@@ -99,7 +101,7 @@ def discover_sony_controllers() -> list[PhysicalController]:
             elif line.startswith("HID_PHYS="):
                 hid_phys = line.split("=", 1)[1].strip()
 
-        if hid_phys == "psctrl/uhid":
+        if hid_phys in ("dummycontroller/uhid", "psctrl/uhid"):  # ours; psctrl: its name up to 0.7
             continue
 
         parts = hid_id.split(":")
@@ -188,7 +190,7 @@ def load_config_file(path: Path | None) -> tuple[PowerConfig, str, int]:
     return cfg, host, port
 
 
-def save_settings(path: Path, values: dict[str, str | bool | int]) -> None:
+def save_settings(path: Path, values: dict[str, str | bool | int | float]) -> None:
     """Set keys of the TOML config in place, keeping the user's comments and order."""
     path = path.resolve()
     text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -214,7 +216,9 @@ class RelayDaemon:
         self.config = config
         self.config_path = config_path
         self.policy = PowerPolicy(config)
-        self.battery = BatteryTracker(db_path=":memory:" if simulate else Path.home() / ".local" / "share" / "psctrl" / "battery.db")
+        if not simulate:
+            from_psctrl.bring_history(DEFAULT_DB_PATH)
+        self.battery = BatteryTracker(db_path=":memory:" if simulate else DEFAULT_DB_PATH)
         self.combos = ComboWatcher()
         self.simulate = simulate
         self.running = True
@@ -250,11 +254,12 @@ class RelayDaemon:
         self._flash: tuple[tuple[int, int, int], float] | None = None  # color, when it ends
         self._effect_over: str = config.lightbar_color  # the color setting that goes with the effect
         self._effect_step: tuple[int, tuple[int, int, int]] | None = None
+        self.rgb = RgbFollower()
         self._pushed: tuple[float, float] = (0.0, 0.0)  # how hard buttons are pressed, fading out; as of when
         self._rumble: tuple[int, float] | None = None  # strength 0-255, when it ends
         self._rumble_sent = 0
 
-        self.log("info", "psctrld initialized" + (" (simulation mode)" if simulate else ""))
+        self.log("info", "DummyController started" + (" (simulation mode)" if simulate else ""))
 
     def log(self, level: str, message: str) -> None:
         self.logs.appendleft({
@@ -270,6 +275,7 @@ class RelayDaemon:
                 ctrl = {
                     "name": self.active_ctrl.name,
                     "model": self.active_ctrl.model.value,
+                    "short_name": settings_menu.NAMES.get(self.active_ctrl.model, self.active_ctrl.name),
                     "vid": f"{self.active_ctrl.vid:04X}",
                     "pid": f"{self.active_ctrl.pid:04X}",
                     "uniq": self.active_ctrl.uniq,
@@ -287,6 +293,11 @@ class RelayDaemon:
                 "physical_hidden": self._hiding and not self._hide_error,
                 "hide_error": self._hide_error,
                 "config": self.config.to_dict(),
+                # What it can do; None without a controller. The menu goes by this
+                "capabilities": settings_menu.capabilities(
+                    self.active_ctrl.model, self.active_ctrl.bus == BUS_BLUETOOTH, self.policy.stats.battery_pct is not None
+                ) if self.active_ctrl else None,
+                "rgb": self.rgb.status(),
                 "battery_tracking": self._battery_summary_locked(),
                 "telemetry": {
                     "battery_pct": stats.battery_pct,
@@ -365,14 +376,14 @@ class RelayDaemon:
             if "hide_physical_controller" in changed:
                 self._next_hide_try = 0.0
                 self._hide_changed = True
-            if "lightbar_effect" in patch:
+            if "lightbar_effect" in patch or "lightbar_source" in patch:
                 self._effect_over = self.config.lightbar_color
             if any(key.startswith("lightbar_") for key in changed):
                 self._effect_step = None
             if "lightbar_color" in changed:
                 # Again a moment later, in case a throttled report still has the old color
                 self._lightbar_resend = [time.monotonic() + 0.5]
-            to_save = {k: getattr(self.config, k) for k in changed if k in SAVED_SETTINGS}
+            to_save = {k: getattr(self.config, k) for k in changed if k not in NOT_SAVED}
             if to_save and self.config_path:
                 try:
                     save_settings(self.config_path, to_save)
@@ -458,11 +469,15 @@ class RelayDaemon:
         return scale_color(color, self.config.lightbar_brightness_pct / 100) if int(left * 4) % 2 == 0 else (0, 0, 0)
 
     def _effect_color_locked(self) -> tuple[int, int, int] | None:
-        """The color of the chosen effect right now, at full brightness. None when there's no effect."""
+        """The color of OpenRGB, SignalRGB or the chosen effect right now, at full brightness. None when there's none of that."""
         cfg = self.config
-        # Rainbow and the like hide the color setting. So when another app sets a color (DummyLauncher for a game,
+        self.rgb.follow(cfg.lightbar_source if self.active_ctrl and has_lightbar(self.active_ctrl.model) else "own", cfg.openrgb_device)
+        followed = self.rgb.color()
+        # Those and Rainbow and the like hide the color setting. So when another app sets a color (DummyLauncher for a game,
         # a DummyDeck pad), that one shows, and the effect is back once the app puts the color back.
-        if cfg.lightbar_effect == "none" or (not uses_color(cfg.lightbar_effect) and cfg.lightbar_color != self._effect_over):
+        if followed is None and cfg.lightbar_effect == "none":
+            return None
+        if (followed or not uses_color(cfg.lightbar_effect)) and cfg.lightbar_color != self._effect_over:
             return None
         now = time.monotonic()
         level, since = self._pushed
@@ -473,8 +488,8 @@ class RelayDaemon:
         if self._effect_step is None or self._effect_step[0] != step:
             base = parse_color(cfg.lightbar_color) or self._game_color or (0, 0, 255)
             second = parse_color(cfg.lightbar_second_color) or (0, 0, 0)
-            color = effect_color(cfg.lightbar_effect, step / rate * cfg.lightbar_effect_speed_pct / 100,
-                                 base, second, self.policy.stats.battery_pct, level)
+            color = followed or effect_color(cfg.lightbar_effect, step / rate * cfg.lightbar_effect_speed_pct / 100,
+                                             base, second, self.policy.stats.battery_pct, level)
             self._effect_step = (step, color)
         return self._effect_step[1]
 
@@ -564,6 +579,7 @@ class RelayDaemon:
         self.live_input.update(None)
         self._flash = self._rumble = None
         self._rumble_sent = 0
+        self.rgb.follow("own")
         self._game_color = None
         self._lightbar_sent = None
         self._voltage_mv = None
@@ -718,10 +734,12 @@ class RelayDaemon:
         flash = self._flash_color_locked()
         # Others get to see the color itself, however dim the real one is
         self.live_input.set_lightbar((self._flash[0] if any(flash) else (0, 0, 0)) if flash and self._flash else base)
-        if not ctrl or self._phys_fd < 0 or (base is None and not flashing and self._lightbar_sent is None):
+        scale = self.policy.effective_lightbar_scale()
+        resting = scale < self.config.lightbar_brightness_pct / 100  # idle, or low on battery
+        if not ctrl or self._phys_fd < 0 or (base is None and not flashing and not resting and self._lightbar_sent is None):
             return
         # Nobody says a color (any more): after a flash or an effect, go back to the usual blue
-        color = flash or scale_color(base or (0, 0, 64), self.policy.effective_lightbar_scale())
+        color = flash or scale_color(base or (0, 0, 64), scale)
         now = time.monotonic()
         due = [t for t in self._lightbar_resend if t <= now]
         if color == self._lightbar_sent and not due:
@@ -814,7 +832,7 @@ class RelayDaemon:
                 # Wake sooner while a throttled output report is waiting
                 if self.policy.has_pending_output():
                     timeout = 0.01
-                elif self._pad or self._rumble_sent or self._flash or self.config.lightbar_effect != "none":
+                elif self._pad or self._rumble_sent or self._flash or self.config.lightbar_effect != "none" or self.config.lightbar_source != "own":
                     timeout = 0.03  # rumbles, flashes and effects have to start and end on time, and the controller may send nothing meanwhile
                 else:
                     timeout = 0.25
@@ -978,6 +996,9 @@ def make_http_handler(daemon: RelayDaemon):
                 self.end_headers()
                 self.wfile.write(html)
                 return
+            if self.path == "/api/menu":
+                self._send_json(200, {"sections": settings_menu.as_json()})
+                return
             if self.path == "/api/status":
                 self._send_json(200, daemon.get_status())
                 return
@@ -1063,7 +1084,7 @@ def make_http_handler(daemon: RelayDaemon):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="psctrld", description="PlayStation controller power & relay daemon")
+    parser = argparse.ArgumentParser(prog="dummycontrollerd", description="PlayStation controller power & relay daemon")
     parser.add_argument("--config", type=Path, default=None, help="Path to TOML config file")
     parser.add_argument("--host", default=None, help="Bind host for web monitor & API")
     parser.add_argument("--port", type=int, default=None, help="Bind port for web monitor & API")
@@ -1071,6 +1092,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stop-with-stdin", action="store_true", help="Stop when standard input closes (used by the GUI)")
     args = parser.parse_args(argv)
 
+    if args.config:
+        from_psctrl.bring_settings(args.config)
     cfg, host, port = load_config_file(args.config)
     if args.host:
         host = args.host
@@ -1097,7 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
 
         threading.Thread(target=_wait_for_eof, daemon=True).start()
 
-    print(f"psctrld web monitor running at http://{host}:{port}")
+    print(f"DummyController web page running at http://{host}:{port}")
     try:
         server.serve_forever()
     finally:

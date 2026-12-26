@@ -125,7 +125,7 @@ class UhidDevice:
         #   name[128], phys[64], uniq[64], rd_size(H), bus(H),
         #   vendor(I), product(I), version(I), country(I), rd_data[4096]
         name_b = name.encode("utf-8")[:127].ljust(128, b"\x00")
-        phys_b = b"psctrl/uhid".ljust(64, b"\x00")
+        phys_b = b"dummycontroller/uhid".ljust(64, b"\x00")
         uniq_b = uniq.encode("utf-8")[:63].ljust(64, b"\x00")
         rd_data = rdesc[:UHID_DATA_MAX].ljust(UHID_DATA_MAX, b"\x00")
         payload = struct.pack(

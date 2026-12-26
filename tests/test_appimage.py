@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from psctrl import appimage
+from dummycontroller import appimage
 
 
 class TestSetupNeeded(unittest.TestCase):

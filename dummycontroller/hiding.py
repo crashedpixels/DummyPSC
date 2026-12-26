@@ -1,4 +1,4 @@
-"""Client for the psctrl-hide root helper (config/psctrl-hide)."""
+"""Client for the dummycontroller-hide root helper (config/dummycontroller-hide)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 import select
 import socket
 
-SOCKET_PATH = "/run/psctrl-hide.sock"
+SOCKET_PATH = "/run/dummycontroller-hide.sock"
 
 
 def reachable_nodes(path: str) -> list[str]:

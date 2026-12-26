@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DummyController</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b24;
+      --border: #2a2f3e;
+      --text: #eef1f7;
+      --muted: #8b93a7;
+      --accent: #3b82f6;
+      --accent-2: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+      line-height: 1.4;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    h1 { font-size: 1.35rem; margin: 0; letter-spacing: -0.02em; }
+    .badge {
+      font-size: 0.78rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #1f2937;
+      border: 1px solid var(--border);
+      color: var(--accent-2);
+    }
+    .badge.sim { color: var(--warn); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .stat-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-value { font-size: 1.5rem; font-weight: 700; margin-top: 6px; }
+    .stat-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+    .panels { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+    @media (max-width: 820px) { .panels { grid-template-columns: 1fr; } }
+    h2 { font-size: 1rem; margin: 0 0 14px; }
+    h3 { font-size: 0.92rem; margin: 20px 0 2px; }
+    .control-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid rgba(42, 47, 62, 0.7);
+    }
+    .control-row[hidden] { display: none; }
+    .control-row .inputs { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
+    .control-row .value { font-size: 0.85rem; min-width: 76px; text-align: right; }
+    .control-row label { font-size: 0.9rem; }
+    .control-row .desc { font-size: 0.76rem; color: var(--muted); }
+    select { background: #232836; color: inherit; border: 1px solid #2a2f3e; border-radius: 7px; padding: 6px 8px; font: inherit; font-size: 0.85rem; }
+    input[type="range"] { width: 150px; accent-color: var(--accent); }
+    input[type="checkbox"] { appearance: none; width: 36px; height: 20px; margin: 0; border-radius: 10px; border: 1px solid #4a5268; background: #232836; cursor: pointer; position: relative; }
+    input[type="checkbox"]::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+    input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+    input[type="checkbox"]:checked::after { left: 19px; background: var(--text); }
+    input[type="checkbox"]:focus-visible { outline: 2px solid #93c5fd; }
+    input[type="color"] { width: 48px; height: 26px; padding: 0; border: 1px solid #4a5268; border-radius: 7px; background: none; cursor: pointer; }
+    input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+    input[type="color"]::-webkit-color-swatch { border: none; border-radius: 6px; }
+    .actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+    .btn {
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #232836;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+    }
+    .btn.danger { background: rgba(239, 68, 68, 0.15); border-color: var(--danger); color: #fca5a5; }
+    .logs {
+      max-height: 360px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      background: #10131a;
+      border-radius: 8px;
+      padding: 10px;
+      border: 1px solid var(--border);
+    }
+    .log-entry { padding: 4px 0; border-bottom: 1px solid rgba(42,47,62,0.4); }
+    .log-ts { color: var(--muted); margin-right: 6px; }
+    .log-warn { color: var(--warn); }
+    .log-error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>DummyController</h1>
+        <div class="stat-sub" id="ctrl-subtitle">Scanning for controllers…</div>
+      </div>
+      <span class="badge" id="mode-badge">Starting</span>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="stat-label">Battery</div>
+        <div class="stat-value" id="bat-val">—</div>
+        <div class="stat-sub" id="bat-sub">Waiting for report</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Packet Rate</div>
+        <div class="stat-value" id="hz-val">0 / 0 Hz</div>
+        <div class="stat-sub">Input / Output TX</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">TX Saved</div>
+        <div class="stat-value" id="saved-val">0</div>
+        <div class="stat-sub" id="saved-sub">0 deduped · 0 throttled</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Idle Shutdown</div>
+        <div class="stat-value" id="idle-val">—</div>
+        <div class="stat-sub" id="idle-sub">Lightbar: —%</div>
+      </div>
+    </div>
+
+    <div class="panels">
+      <div class="card">
+        <h2 id="menu-title">No Controller Connected</h2>
+        <div class="stat-sub" id="menu-hint">Connect one and its settings show up here.</div>
+        <div id="menu"></div>
+
+        <div class="actions">
+          <button class="btn danger" id="disconnect" onclick="disconnectNow()">Disconnect Controller</button>
+          <button class="btn" onclick="resetStats()">Reset Counters</button>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h2 style="margin:0;">Battery Tracking</h2>
+            <button class="btn" style="padding:4px 10px;font-size:0.76rem;" onclick="clearBattery()">Clear History</button>
+          </div>
+          <div class="stat-sub" id="bat-track-summary" style="margin-bottom:10px;">Waiting for samples…</div>
+          <svg id="bat-chart" viewBox="0 0 360 120" style="width:100%;height:120px;background:#10131a;border:1px solid var(--border);border-radius:8px;">
+            <polyline id="bat-line" fill="none" stroke="#10b981" stroke-width="2.5" points="" />
+          </svg>
+        </div>
+        <div class="card">
+          <h2>Event Log</h2>
+          <div class="logs" id="logs" style="max-height:220px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function setCfg(patch) {
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      refresh();
+    }
+    async function disconnectNow() {
+      await fetch('/api/disconnect', { method: 'POST' });
+      refresh();
+    }
+    async function resetStats() {
+      await fetch('/api/reset-stats', { method: 'POST' });
+      refresh();
+    }
+    let rows = null;  // [heading, [[setting, row, show(value, status)]]]
+    const make = (tag, props, ...inside) => { const el = Object.assign(document.createElement(tag), props); el.append(...inside); return el; };
+    function valueText(s, v) {
+      if (!v && s.zero) return s.zero;
+      if (s.unit === 'time') {
+        const m = Math.floor(v / 60), sec = v % 60;
+        return [m && `${m} min`, (sec || !m) && `${sec} s`].filter(Boolean).join(' ');
+      }
+      return s.unit === 'share' ? `${Math.round(v * 100)}%` : v + s.unit;
+    }
+    // One control: its elements, and what shows a value in them
+    function control(s) {
+      const send = v => setCfg({ [s.key]: v });
+      if (s.kind === 'switch') {
+        const box = make('input', { type: 'checkbox', id: s.key, onchange: () => send(box.checked !== s.invert) });
+        return [[box], v => { box.checked = !!v !== s.invert; }];
+      }
+      if (s.kind === 'color') {
+        const color = make('input', { type: 'color', id: s.key, ariaLabel: s.label, onchange: () => send(color.value) });
+        const box = make('input', { type: 'checkbox', id: s.key + '_on', ariaLabel: s.label, onchange: () => send(box.checked ? color.value : '') });
+        color.value = '#0000ff';
+        return [s.optional ? [box, color] : [color], v => { box.checked = !!v; if (v && document.activeElement !== color) color.value = v; }];
+      }
+      if (s.kind === 'slider') {
+        const text = make('span', { className: 'value' });
+        const range = make('input', { type: 'range', id: s.key, min: s.low, max: s.high, step: s.step,
+          oninput: () => { text.textContent = valueText(s, Number(range.value)); }, onchange: () => { send(Number(range.value)); range.blur(); } });
+        return [[range, text], v => { if (document.activeElement !== range) { range.value = v; text.textContent = valueText(s, v); } }];
+      }
+      const menu = make('select', { id: s.key, onchange: () => { send(menu.value); menu.blur(); } });
+      const fill = list => menu.replaceChildren(...list.map(([value, label]) => new Option(label, value)));
+      let had = '';
+      fill(s.choices);
+      return [[menu], (v, d) => {
+        if (document.activeElement === menu) return;
+        if (s.kind === 'device') {
+          const names = [...new Set([...((d.rgb || {}).devices || []), ...(v ? [v] : [])])];
+          if (had !== names.join('\n') || !menu.length) fill([['', 'The First One'], ...names.map(n => [n, n])]);
+          had = names.join('\n');
+        }
+        menu.value = v;
+      }];
+    }
+    async function buildMenu() {
+      const { sections } = await (await fetch('/api/menu')).json();
+      rows = sections.map(section => {
+        const heading = make('h3', { textContent: section.title });
+        const list = section.settings.map(s => {
+          const [inputs, show] = control(s);
+          const words = make('div', {}, make('label', { htmlFor: s.key, textContent: s.label }), make('div', { className: 'desc', textContent: s.hint }));
+          return [s, make('div', { className: 'control-row' }, words, make('div', { className: 'inputs' }, ...inputs)), show];
+        });
+        document.getElementById('menu').append(heading, ...list.map(r => r[1]));
+        return [heading, list];
+      });
+    }
+    // Only what the connected controller can do, and what matters with the settings as they are
+    function showMenu(d) {
+      const c = d.controller, can = d.capabilities || [];
+      document.getElementById('menu-title').textContent = c ? c.short_name : 'No Controller Connected';
+      document.getElementById('menu-hint').hidden = !!c;
+      document.getElementById('disconnect').hidden = !c || c.bus !== 'bluetooth';
+      for (const [heading, list] of rows) {
+        let any = false;
+        for (const [s, row, show] of list) {
+          const on = s.key in d.config && (!s.needs || can.includes(s.needs)) && s.when.every(([key, values]) => values.includes(d.config[key]));
+          row.hidden = !on;
+          any = any || on;
+          if (on) show(d.config[s.key], d);
+          if (s.key === 'lightbar_source') row.querySelector('.desc').textContent = d.rgb.message;
+          if (s.key === 'hide_physical_controller') row.querySelector('.desc').textContent = d.hide_error ? `Not working: ${d.hide_error}` : s.hint;
+        }
+        heading.hidden = !any;
+      }
+    }
+    async function refresh() {
+      const res = await fetch('/api/status');
+      const d = await res.json();
+      const c = d.controller;
+      const t = d.telemetry;
+
+      const badge = document.getElementById('mode-badge');
+      badge.textContent = (d.simulate ? 'SIM · ' : '') + (d.active_mode === 'xbox' ? 'Xbox 360 Mode' : 'Native Sony Mode');
+      badge.className = 'badge' + (d.simulate ? ' sim' : '');
+
+      document.getElementById('ctrl-subtitle').textContent = c
+        ? `${c.name} · ${c.vid}:${c.pid} · ${c.uniq || 'no MAC'} (${c.bus})`
+        : 'No controller connected';
+
+      document.getElementById('bat-val').textContent = t.battery_pct !== null ? `${t.battery_pct}%` : '—';
+      document.getElementById('bat-sub').textContent = (t.charging ? 'Charging' : 'On battery') + (t.voltage_mv ? ` · ${(t.voltage_mv / 1000).toFixed(2)} V` : '');
+      document.getElementById('hz-val').textContent = `${t.input_hz} / ${t.output_hz} Hz`;
+      const saved = t.output_packets_deduped + t.output_packets_throttled;
+      document.getElementById('saved-val').textContent = saved.toLocaleString();
+      document.getElementById('saved-sub').textContent = `${t.output_packets_deduped} deduped · ${t.output_packets_throttled} throttled`;
+      document.getElementById('idle-val').textContent = t.idle_remaining_seconds !== null ? `${Math.round(t.idle_remaining_seconds)}s` : 'Off';
+      document.getElementById('idle-sub').textContent = `Effective lightbar: ${t.effective_lightbar_pct}%`;
+
+      showMenu(d);
+
+      const logsEl = document.getElementById('logs');
+      logsEl.innerHTML = d.logs.map(l =>
+        `<div class="log-entry log-${l.level}"><span class="log-ts">${l.ts}</span>${l.message}</div>`
+      ).join('');
+    }
+    async function clearBattery() {
+      await fetch('/api/battery/clear', { method: 'POST' });
+      refresh();
+    }
+    function renderBatteryChart(history) {
+      const poly = document.getElementById('bat-line');
+      if (!history || history.length < 2) { poly.setAttribute('points', ''); return; }
+      const pts = history.map((p, i) => {
+        const x = 12 + (i / (history.length - 1)) * 336;
+        const y = 108 - (Math.max(0, Math.min(100, p.battery_pct)) / 100) * 96;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      poly.setAttribute('points', pts);
+    }
+    async function refreshBattery() {
+      try {
+        const r = await fetch('/api/battery?limit=120');
+        const b = await r.json();
+        const s = b.summary;
+        const drain = s.drain_pct_per_hour !== null ? `${s.drain_pct_per_hour}%/hr` : (s.charging ? 'Charging' : 'Collecting data');
+        const eta = s.estimated_minutes_left !== null ? `${Math.floor(s.estimated_minutes_left / 60)}h ${s.estimated_minutes_left % 60}m left` : '—';
+        const power = s.estimated_current_ma !== null ? ` · ≈${s.estimated_current_ma} mA / ${s.estimated_power_w} W (estimated)` : '';
+        document.getElementById('bat-track-summary').textContent =
+          `Drain: ${drain} · Est: ${eta} · Drop: ${s.session_drop_pct}% · ${s.samples} samples${power}`;
+        renderBatteryChart(b.history);
+      } catch (_) {}
+    }
+    buildMenu().then(() => { refresh(); setInterval(refresh, 1000); });
+    refreshBattery();
+    setInterval(refreshBattery, 5000);
+  </script>
+</body>
+</html>

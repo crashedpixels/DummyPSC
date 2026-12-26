@@ -1,0 +1,15 @@
+[Unit]
+Description=Hide the real PlayStation controller while DummyController uses it
+Requires=dummycontroller-hide.socket
+
+[Service]
+ExecStart=/usr/local/lib/dummycontroller/dummycontroller-hide
+ExecStopPost=/usr/local/lib/dummycontroller/dummycontroller-hide --restore
+RuntimeDirectory=dummycontroller
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+MemoryDenyWriteExecute=yes

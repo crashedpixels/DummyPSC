@@ -13,10 +13,10 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-from psctrl import daemon as d
-from psctrl.combos import ComboWatcher
-from psctrl.power import PowerConfig
-from psctrl.protocol import ControllerModel, UnifiedState, output_report_color
+from dummycontroller import daemon as d
+from dummycontroller.combos import ComboWatcher
+from dummycontroller.power import PowerConfig
+from dummycontroller.protocol import ControllerModel, UnifiedState, output_report_color
 
 
 def _wait(cond, timeout=5.0):
@@ -220,6 +220,43 @@ class TestRelayLoop(unittest.TestCase):
         self.assertEqual(seen.lightbar, (0, 255, 0))
         self.daemon.update_config({"lightbar_color": "#010203"})
         self.assertTrue(_wait(lambda: seen.lightbar in police))
+
+    def test_dims_then_turns_off_when_idle(self):
+        cfg = self.daemon.config
+        cfg.read_battery_voltage = False
+        cfg.update({"lightbar_brightness_pct": 100, "lightbar_idle": "dim", "lightbar_idle_dim_pct": 50, "lightbar_idle_off_seconds": 60})
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.assertEqual(self._pad_colors(), [])  # nobody says a color, so the controller's own blue stays
+        for idle, color in ((61, (0, 0, 32)), (121, (0, 0, 0)), (0, (0, 0, 64))):
+            with self.daemon.lock:
+                self.daemon.policy.stats.last_activity_ts = time.monotonic() - idle
+            time.sleep(0.5)
+            self.assertEqual(self._pad_colors()[-1:], [color])
+
+    def test_color_from_openrgb(self):
+        cfg = self.daemon.config
+        cfg.read_battery_voltage = False
+        cfg.lightbar_brightness_pct = 100
+        rgb = self.daemon.rgb = mock.Mock(status=lambda: {})
+        rgb.color.return_value = (1, 2, 3)
+        self.thread.start()
+        self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
+        self.daemon.update_config({"lightbar_source": "openrgb", "lightbar_color": "#0a0b0c", "openrgb_device": "Mouse"})
+        time.sleep(0.5)
+        rgb.follow.assert_called_with("openrgb", "Mouse")
+        self.assertEqual(self._pad_colors()[-1], (1, 2, 3))
+        self.daemon.update_config({"lightbar_color": "#00ff00"})  # another app, for a moment
+        time.sleep(0.3)
+        self.assertEqual(self._pad_colors()[-1], (0, 255, 0))
+        self.daemon.update_config({"lightbar_color": "#0a0b0c"})
+        rgb.color.return_value = (4, 5, 6)
+        time.sleep(0.3)
+        self.assertEqual(self._pad_colors()[-1], (4, 5, 6))
+        rgb.color.return_value = None  # OpenRGB was closed: back to the setting
+        time.sleep(0.3)
+        self.assertEqual(self._pad_colors()[-1], (10, 11, 12))
+        self.assertIn("lightbar", self.daemon.get_status()["capabilities"])
 
     def test_effect_replaces_the_games_color(self):
         self.thread.start()

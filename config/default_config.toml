@@ -1,4 +1,4 @@
-# psctrl configuration (all settings can also be toggled live via CLI or Web UI)
+# DummyController configuration (all settings can also be toggled live via CLI or Web UI)
 
 [server]
 host = "127.0.0.1"
@@ -18,7 +18,7 @@ spoof_edge_as_dualsense = true
 # controllers with the same MAC. false = new random MAC each time.
 preserve_uniq = true
 
-# Hide the real controller from Steam and games while psctrl runs, so they only see the
+# Hide the real controller from Steam and games while DummyController runs, so they only see the
 # virtual one. Needs the root helper that setup / install.sh installs.
 hide_physical_controller = true
 
@@ -44,11 +44,22 @@ lightbar_effect = "none"
 lightbar_second_color = "#ff00ff"
 lightbar_effect_speed_pct = 100
 
+# Where the color comes from: "own" (the settings above), "openrgb" or "signalrgb".
+# OpenRGB: start its SDK server. openrgb_device is the name of the device to follow; empty = the first one.
+lightbar_source = "own"
+openrgb_device = ""
+
 # Lightbar brightness cap (0 = off, 100 = full)
 lightbar_brightness_pct = 25
 dim_on_low_battery = true
 low_battery_threshold_pct = 20
-lightbar_off_when_idle = true
+
+# What the lightbar does when nobody plays: "off", "dim" or "keep" (on), and after how many seconds
+lightbar_idle = "off"
+lightbar_idle_seconds = 60
+# For "dim": how bright (percent), and how many seconds later it turns off after all (0 = it stays dim)
+lightbar_idle_dim_pct = 5
+lightbar_idle_off_seconds = 0
 
 # Battery monitoring: ask DualSense controllers for their voltage once a minute, using an
 # undocumented read-only command (other models only report a percentage)

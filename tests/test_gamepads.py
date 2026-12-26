@@ -1,6 +1,5 @@
 """Xbox and Switch Pro controllers, and games' rumble, against a stand-in for the kernel's ioctls."""
 
-import os
 from pathlib import Path
 import socket
 import struct
@@ -8,8 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from psctrl import gamepads as g, virtual_devices as v
-from psctrl.protocol import ControllerModel
+from dummycontroller import gamepads as g, virtual_devices as v
+from dummycontroller.protocol import ControllerModel
 
 
 def events(*items):

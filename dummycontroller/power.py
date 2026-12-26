@@ -14,6 +14,9 @@ from .lightbar import EFFECTS
 from .protocol import UnifiedState
 
 
+_CHOICES = {"lightbar_idle": ("keep", "dim", "off"), "lightbar_source": ("own", "openrgb", "signalrgb")}
+
+
 @dataclass
 class PowerConfig:
     """Mutable runtime toggles for relay & power-saving behavior."""
@@ -32,12 +35,17 @@ class PowerConfig:
     lightbar_effect: str = "none"  # one of lightbar.EFFECTS
     lightbar_second_color: str = "#ff00ff"  # the other color of the "fade" effect
     lightbar_effect_speed_pct: int = 100
+    lightbar_source: str = "own"  # or "openrgb" or "signalrgb", which then override the color and effect above
+    openrgb_device: str = ""  # its name in OpenRGB; empty: the first one
     lightbar_brightness_pct: int = 25
     dim_on_low_battery: bool = True
     low_battery_threshold_pct: int = 20
     read_battery_voltage: bool = True
     battery_capacity_mah: int = 0  # 0 = use the original battery's rating for the model
-    lightbar_off_when_idle: bool = True
+    lightbar_idle: str = "off"  # what it does when nobody plays: "keep", "dim" or "off"
+    lightbar_idle_seconds: int = 60
+    lightbar_idle_dim_pct: int = 5
+    lightbar_idle_off_seconds: int = 0  # how long after dimming it turns off; 0: it stays dim
 
     deduplicate_output_reports: bool = True
     output_rate_limit_hz: int = 20
@@ -49,6 +57,10 @@ class PowerConfig:
     def update(self, patch: dict) -> list[str]:
         """Validate and apply partial config updates. Returns list of changed keys."""
         changed: list[str] = []
+        if "lightbar_off_when_idle" in patch:  # the setting up to 0.7
+            off = patch["lightbar_off_when_idle"]
+            off = off.lower() in ("1", "true", "yes", "on") if isinstance(off, str) else bool(off)
+            patch = {"lightbar_idle": "off" if off else "keep", **patch}
         for key, value in patch.items():
             if not hasattr(self, key):
                 continue
@@ -83,7 +95,15 @@ class PowerConfig:
                 coerced = max(30, min(3600, coerced))
             elif key == "stick_deadzone":
                 coerced = max(0.0, min(0.5, coerced))
-            elif key in ("lightbar_brightness_pct", "low_battery_threshold_pct"):
+            elif key in _CHOICES:
+                coerced = coerced.strip().lower()
+                if coerced not in _CHOICES[key]:
+                    raise ValueError(f"{key} must be one of: {', '.join(_CHOICES[key])}")
+            elif key == "lightbar_idle_seconds":
+                coerced = max(5, min(3600, coerced))
+            elif key == "lightbar_idle_off_seconds":
+                coerced = max(0, min(3600, coerced))
+            elif key in ("lightbar_idle_dim_pct", "lightbar_brightness_pct", "low_battery_threshold_pct"):
                 coerced = max(0, min(100, coerced))
             elif key == "battery_capacity_mah":
                 coerced = max(0, min(10000, coerced))
@@ -173,10 +193,6 @@ class PowerPolicy:
             return False
         return (ts - self.stats.last_activity_ts) >= self.config.idle_timeout_seconds
 
-    def is_idle(self, idle_grace_seconds: float = 60.0, now: float | None = None) -> bool:
-        ts = time.monotonic() if now is None else now
-        return (ts - self.stats.last_activity_ts) >= idle_grace_seconds
-
     def idle_seconds(self, now: float | None = None) -> float:
         ts = time.monotonic() if now is None else now
         return max(0.0, ts - self.stats.last_activity_ts)
@@ -184,8 +200,12 @@ class PowerPolicy:
     def effective_lightbar_scale(self, now: float | None = None) -> float:
         """Compute [0.0, 1.0] lightbar brightness multiplier given power toggles."""
         base = self.config.lightbar_brightness_pct / 100.0
-        if self.config.lightbar_off_when_idle and self.is_idle(60.0, now=now):
-            return 0.0
+        idle_for = self.idle_seconds(now) - self.config.lightbar_idle_seconds
+        if self.config.lightbar_idle != "keep" and idle_for >= 0:
+            off_after = self.config.lightbar_idle_off_seconds
+            if self.config.lightbar_idle == "off" or (off_after and idle_for >= off_after):
+                return 0.0
+            base = min(base, self.config.lightbar_idle_dim_pct / 100.0)
         if (
             self.config.dim_on_low_battery
             and not self.stats.charging

@@ -1,4 +1,4 @@
-"""The app's ownership of psctrld, with real processes in simulation mode."""
+"""The app's ownership of dummycontrollerd, with real processes in simulation mode."""
 
 import json
 import os
@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 import urllib.request
 
-from psctrl import service
+from dummycontroller import service
 
 ROOT = Path(__file__).parent.parent
 
@@ -47,7 +47,7 @@ class TestOwnedDaemon(unittest.TestCase):
         return service.listener_pid(self.port)
 
     def test_replaces_a_leftover_daemon_and_stops_with_the_app(self):
-        old = subprocess.Popen([sys.executable, "-m", "psctrl.daemon", "--simulate", "--port", str(self.port)],
+        old = subprocess.Popen([sys.executable, "-m", "dummycontroller.daemon", "--simulate", "--port", str(self.port)],
                                cwd=ROOT, stdout=subprocess.DEVNULL)
         self.addCleanup(old.wait)
         self.addCleanup(old.kill)
@@ -75,18 +75,20 @@ class TestOwnedDaemon(unittest.TestCase):
             owned.stop()
 
 
-class TestIsPsctrlDaemon(unittest.TestCase):
+class TestIsOurDaemon(unittest.TestCase):
     def test_command_lines(self):
         for args, expected in (
-            (["/tmp/.mount_x/usr/lib/psctrl/psctrl", "daemon", "--config", "x"], True),
-            (["/home/me/.local/bin/psctrl.AppImage", "daemon"], True),
+            (["/tmp/.mount_x/usr/lib/dummycontroller/dummycontroller", "daemon", "--config", "x"], True),
+            (["/home/me/.local/bin/DummyController.AppImage", "daemon"], True),
+            (["/usr/bin/python3", "-m", "dummycontroller.daemon"], True),
+            (["/usr/bin/python", "/usr/bin/dummycontrollerd"], True),
+            (["/home/me/.local/bin/psctrl.AppImage", "daemon"], True),  # its name up to 0.7
             (["/usr/bin/python3", "-m", "psctrl.daemon"], True),
-            (["/usr/bin/python", "/usr/bin/psctrld"], True),
-            (["/x/psctrl", "gui"], False),
-            (["nginx", "daemon", "psctrl"], False),
+            (["/x/dummycontroller", "gui"], False),
+            (["nginx", "daemon", "dummycontroller"], False),
         ):
             with mock.patch.object(service.Path, "read_bytes", return_value="\0".join(args).encode()):
-                self.assertEqual(service.is_psctrl_daemon(1), expected, args)
+                self.assertEqual(service.is_our_daemon(1), expected, args)
 
 
 if __name__ == "__main__":

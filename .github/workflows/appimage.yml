@@ -24,8 +24,8 @@ jobs:
       - name: Check that the tag matches the package version
         if: github.ref_type == 'tag'
         run: |
-          version="$(python3 -c 'import psctrl; print(psctrl.__version__)')"
-          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "::error::tag ${GITHUB_REF_NAME} but psctrl is ${version}"; exit 1; }
+          version="$(python3 -c 'import dummycontroller; print(dummycontroller.__version__)')"
+          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "::error::tag ${GITHUB_REF_NAME} but dummycontroller is ${version}"; exit 1; }
           grep -qx "version = \"${version}\"" pyproject.toml
           grep -qx "pkgver=${version}" PKGBUILD
       - name: Run unit tests
@@ -41,7 +41,7 @@ jobs:
       - run: cd dist && sha256sum *.AppImage > SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
-          name: psctrl-appimage
+          name: dummycontroller-appimage
           path: |
             dist/*.AppImage
             dist/SHA256SUMS
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@v7 # for release-notes; before the download, as it empties the folder
       - uses: actions/download-artifact@v8
         with:
-          name: psctrl-appimage
+          name: dummycontroller-appimage
           path: dist
       - name: Publish release
         env:
@@ -68,8 +68,8 @@ jobs:
           Download the AppImage, make it executable and open it:
 
           ```bash
-          chmod +x psctrl-*.AppImage
-          ./psctrl-*.AppImage
+          chmod +x DummyController-*.AppImage
+          ./DummyController-*.AppImage
           ```
 
           Click **Set Up** in the window if it's shown, and enter your password. That's needed once, and again after some updates.
@@ -82,6 +82,6 @@ jobs:
             gh release upload "${GITHUB_REF_NAME}" --clobber dist/*
             [ -n "${body}" ] || gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
           else
-            gh release create "${GITHUB_REF_NAME}" --verify-tag --title "psctrl ${GITHUB_REF_NAME}" \
+            gh release create "${GITHUB_REF_NAME}" --verify-tag --title "DummyController ${GITHUB_REF_NAME}" \
               --notes-file notes.md "${options[@]}" dist/*
           fi

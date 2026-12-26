@@ -1,4 +1,4 @@
-"""Runs psctrld as part of the desktop app, so both always have the same version."""
+"""Runs the daemon as part of the desktop app, so both always have the same version."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import time
 
 from .power import _host_env
 
-CONFIG_PATH = Path.home() / ".config" / "psctrl" / "config.toml"
+CONFIG_PATH = Path.home() / ".config" / "dummycontroller" / "config.toml"
 RESTART_SECONDS = 5.0
 
 
@@ -37,15 +37,18 @@ def listener_pid(port: int) -> int | None:
     return None
 
 
-def is_psctrl_daemon(pid: int) -> bool:
+def is_our_daemon(pid: int) -> bool:
     try:
         args = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
     except OSError:
         return False
     names = [os.path.basename(a) for a in args]
-    return "psctrl.daemon" in args or "psctrld" in names or (
-        "daemon" in args and any("psctrl" in n for n in names[: args.index("daemon")])
-    )
+    for ours in ("dummycontroller", "psctrl"):  # psctrl: its name up to 0.7
+        if f"{ours}.daemon" in args or f"{ours}d" in names:
+            return True
+        if "daemon" in args and any(ours in n.lower() for n in names[: args.index("daemon")]):
+            return True
+    return False
 
 
 def stop_process(pid: int, timeout: float = 5.0) -> bool:
@@ -69,7 +72,7 @@ def stop_process(pid: int, timeout: float = 5.0) -> bool:
 
 
 def disable_old_service() -> None:
-    """Up to 0.2.0, psctrld ran as a systemd user service that updates did not always replace."""
+    """Up to 0.2.0, the daemon ran as a systemd user service that updates did not always replace."""
     try:
         subprocess.run(["systemctl", "--user", "disable", "--now", "psctrl.service"],
                        capture_output=True, timeout=15, check=False, env=_host_env())
@@ -78,7 +81,7 @@ def disable_old_service() -> None:
 
 
 class OwnedDaemon:
-    """psctrld as a child process. It also stops if we crash, because its stdin closes."""
+    """The daemon as a child process. It also stops if we crash, because its stdin closes."""
 
     def __init__(self, port: int, simulate: bool = False) -> None:
         self.port = port
@@ -104,21 +107,21 @@ class OwnedDaemon:
                     if self._restarting:
                         self._restarting = False
                         continue
-                    self.error = f"psctrld stopped (exit code {self._proc.returncode})"
+                    self.error = f"the controller service stopped (exit code {self._proc.returncode})"
             self._stopping.wait(RESTART_SECONDS)
 
     def _make_way(self) -> bool:
-        """Stop a psctrld left over from before, whatever its version."""
+        """Stop a daemon left over from before, whatever its version."""
         pid = listener_pid(self.port)
         if pid is None:
             return True
-        if is_psctrl_daemon(pid) and stop_process(pid):
+        if is_our_daemon(pid) and stop_process(pid):
             return True
         self.error = f"port {self.port} is used by another program (process {pid})"
         return False
 
     def _spawn(self) -> None:
-        command = [sys.executable, "daemon"] if getattr(sys, "frozen", False) else [sys.executable, "-m", "psctrl.daemon"]
+        command = [sys.executable, "daemon"] if getattr(sys, "frozen", False) else [sys.executable, "-m", "dummycontroller.daemon"]
         command += ["--config", str(CONFIG_PATH), "--stop-with-stdin"]
         if self.simulate:
             command.append("--simulate")
@@ -131,7 +134,7 @@ class OwnedDaemon:
             self.error = None
         except OSError as exc:
             self._proc = None
-            self.error = f"could not start psctrld: {exc}"
+            self.error = f"could not start the controller service: {exc}"
         if self._stopping.is_set():
             self._stop_proc()
 

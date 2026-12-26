@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from psctrl.battery import BatteryTracker
+from dummycontroller.battery import BatteryTracker
 
 
 class TestBatteryTracker(unittest.TestCase):

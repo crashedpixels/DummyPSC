@@ -1,8 +1,8 @@
 import unittest
 
-from psctrl.lightbar import EFFECTS, effect_color, push
-from psctrl.power import PowerConfig
-from psctrl.protocol import UnifiedState
+from dummycontroller.lightbar import EFFECTS, effect_color, push
+from dummycontroller.power import PowerConfig, PowerPolicy
+from dummycontroller.protocol import UnifiedState
 
 COLOR, SECOND = (255, 136, 0), (0, 0, 255)
 
@@ -48,10 +48,27 @@ class LightbarEffects(unittest.TestCase):
         cfg = PowerConfig()
         cfg.update({"lightbar_effect": "Rainbow", "lightbar_effect_speed_pct": 900, "lightbar_second_color": "00FF00"})
         self.assertEqual((cfg.lightbar_effect, cfg.lightbar_effect_speed_pct, cfg.lightbar_second_color), ("rainbow", 200, "#00ff00"))
-        cfg.update({"lightbar_effect": False})  # psctrl set lightbar_effect off
+        cfg.update({"lightbar_effect": False})  # the CLI: set lightbar_effect off
         self.assertEqual(cfg.lightbar_effect, "none")
         with self.assertRaises(ValueError):
             cfg.update({"lightbar_effect": "disco"})
+
+    def test_idle(self):
+        policy = PowerPolicy(PowerConfig(lightbar_brightness_pct=40))
+
+        def at(seconds):
+            return round(policy.effective_lightbar_scale(now=policy.stats.last_activity_ts + seconds), 2)
+        self.assertEqual((at(59), at(60)), (0.4, 0))
+        policy.config.update({"lightbar_idle": "dim", "lightbar_idle_seconds": 120, "lightbar_idle_dim_pct": 10})
+        self.assertEqual((at(119), at(120), at(9999)), (0.4, 0.1, 0.1))
+        policy.config.update({"lightbar_idle_off_seconds": 300})
+        self.assertEqual((at(419), at(420)), (0.1, 0))
+        policy.config.update({"lightbar_brightness_pct": 5})
+        self.assertEqual(at(130), 0.05)  # never brighter than usual
+        policy.config.update({"lightbar_off_when_idle": False})  # the setting up to 0.7
+        self.assertEqual((policy.config.lightbar_idle, at(9999)), ("keep", 0.05))
+        policy.config.update({"lightbar_off_when_idle": True})
+        self.assertEqual(policy.config.lightbar_idle, "off")
 
 
 if __name__ == "__main__":

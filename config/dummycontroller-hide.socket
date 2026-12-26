@@ -1,0 +1,10 @@
+[Unit]
+Description=DummyController: controller hiding (socket)
+
+[Socket]
+ListenSequentialPacket=/run/dummycontroller-hide.sock
+# dummycontroller-hide checks who connects
+SocketMode=0666
+
+[Install]
+WantedBy=sockets.target

@@ -13,14 +13,14 @@ import time
 import unittest
 from unittest import mock
 
-from psctrl.hiding import ControllerHider
+from dummycontroller.hiding import ControllerHider
 
-SCRIPT = Path(__file__).parent.parent / "config" / "psctrl-hide"
+SCRIPT = Path(__file__).parent.parent / "config" / "dummycontroller-hide"
 
 
 def load_helper():
-    loader = SourceFileLoader("psctrl_hide", str(SCRIPT))
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("psctrl_hide", loader))
+    loader = SourceFileLoader("dummycontroller_hide", str(SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("dummycontroller_hide", loader))
     with mock.patch("sys.dont_write_bytecode", True):
         loader.exec_module(module)
     return module
@@ -43,7 +43,7 @@ class TestHiding(unittest.TestCase):
         self.driver = self.root / "driver"
         self.driver.mkdir()
         self.add("0005:054C:0CE6.0001", "0005:0000054C:00000CE6", "aa:bb", "hidraw0")
-        self.add("0005:054C:0CE6.0002", "0005:0000054C:00000CE6", "psctrl/uhid", "hidraw1")
+        self.add("0005:054C:0CE6.0002", "0005:0000054C:00000CE6", "dummycontroller/uhid", "hidraw1")
         self.add("0003:046D:C52B.0003", "0003:0000046D:0000C52B", "usb", "hidraw2")
 
     def add(self, name, hid_id, phys, hidraw):
@@ -125,7 +125,7 @@ class TestHiding(unittest.TestCase):
         self.assertIn(mock.call(["udevadm", "trigger", "--action=change", str(self.h.INPUT / "event7")], check=False), self.h.subprocess.run.call_args_list)
 
     def test_the_udev_rules_know_the_same_controllers(self):
-        rules = (SCRIPT.parent / "72-psctrl-hide.rules").read_text()
+        rules = (SCRIPT.parent / "72-dummycontroller-hide.rules").read_text()
         ids = re.findall(r"\*:([0-9A-F]{4}):([0-9A-F]{4})\.\*", rules)
         self.assertEqual(len(ids), 16)
         for vid, pid in ids:

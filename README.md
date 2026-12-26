@@ -1,28 +1,33 @@
-# psctrl — Controller Power Manager, Relay & GUI for CachyOS / Arch Linux
+# DummyController — Controller Power Manager, Relay & GUI for CachyOS / Arch Linux
 
-`psctrl` sits between your controller and Linux/Steam. It works with PlayStation controllers (DualShock 3, DualShock 4, DualSense, DualSense Edge), Xbox controllers and the Switch Pro controller ([what differs](#xbox-and-switch-pro-controllers)). It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
+DummyController (this repository is DummyPSC, and up to 0.7 the app was called psctrl) sits between your controller and Linux/Steam. It works with PlayStation controllers (DualShock 3, DualShock 4, DualSense, DualSense Edge), Xbox controllers and the Switch Pro controller ([what differs](#xbox-and-switch-pro-controllers)). It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
 
 - **Native Sony mode (`/dev/uhid`)** — preserves Sony VID/PID (`054C:*`), authentic HID report descriptor, and a deterministic MAC/`uniq` (the real one with one bit flipped, since the kernel rejects duplicates) so Steam Input recognizes it as a genuine DualShock 3/4 or DualSense.
 - **Xbox 360 mode (`/dev/uinput`)** — exposes a standard `Microsoft X-Box 360 pad` (`045E:028E`) for games that prefer XInput layout.
 
-Includes both a **native PyQt6 desktop GUI (`psctrl-gui`)** ideal for CachyOS / KDE Plasma and a **browser dashboard (`http://127.0.0.1:8741`)** + CLI (`psctrl`).
+Includes both a **native PyQt6 desktop GUI (`dummycontroller-gui`)** ideal for CachyOS / KDE Plasma and a **browser dashboard (`http://127.0.0.1:8741`)** + CLI (`dummycontroller`).
 
 ## Install with the AppImage
 
 Download it from the [latest release](https://github.com/crashedpixels/DummyPSC/releases/latest), then:
 
 ```bash
-chmod +x psctrl-*.AppImage
-./psctrl-*.AppImage
+chmod +x DummyController-*.AppImage
+./DummyController-*.AppImage
 ```
 
 Click **Set Up** in the window. It installs the udev rules, the service that hides the real controller, and the app
 menu entry, and asks for your password. To update, download the new version and open it; the button appears again if
-something has to be updated. `./psctrl-*.AppImage setup` does the same in a terminal.
+something has to be updated. `./DummyController-*.AppImage setup` does the same in a terminal.
 
-With the AppImage, use `~/.local/bin/psctrl.AppImage cli` where this page says `psctrl`, and
-`~/.local/bin/psctrl.AppImage daemon` for `psctrld`. It needs x86-64 Linux with glibc 2.35 or newer. If it
+With the AppImage, use `~/.local/bin/DummyController.AppImage cli` where this page says `dummycontroller`, and
+`~/.local/bin/DummyController.AppImage daemon` for `dummycontrollerd`. It needs x86-64 Linux with glibc 2.35 or newer. If it
 reports a FUSE error, add `--appimage-extract-and-run` as the first option.
+
+### Coming from psctrl
+
+Open the new version and click **Set Up** once more. It takes over your settings, battery history and **Start at Login**,
+and removes psctrl from your app menu and system. Pinned icons and scripts that use the `psctrl` command need the new name.
 
 ## Install on CachyOS / Arch Linux
 
@@ -41,50 +46,78 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG input "$USER"
 
 # 5. Copy the default config and enable controller hiding
-mkdir -p ~/.config/psctrl
-cp /etc/psctrl/config.toml ~/.config/psctrl/config.toml
-sudo systemctl enable --now psctrl-hide.socket
+mkdir -p ~/.config/dummycontroller
+cp /etc/dummycontroller/config.toml ~/.config/dummycontroller/config.toml
+sudo systemctl enable --now dummycontroller-hide.socket
 
-# 6. Launch the native desktop GUI (or pick "psctrl Controller Monitor" in your app menu)
-psctrl-gui
+# 6. Launch the native desktop GUI (or pick "DummyController" in your app menu)
+dummycontroller-gui
 ```
 
 ## Quick Test Without a Controller
 
 ```bash
-psctrl-gui --simulate
+dummycontroller-gui --simulate
 ```
+
+## Settings
+
+The window shows what the connected controller can do: an Xbox controller has no lightbar settings, and only the
+DualSense Edge has the ones for the Edge. Without a controller, most of it is hidden. Changes are saved in
+`~/.config/dummycontroller/config.toml`, except for what games see (PlayStation or Xbox 360), which goes back to the file's when the app
+restarts. `dummycontroller set` can change everything, whatever is connected.
 
 ## Lightbar Color
 
-Tick **Custom Lightbar Color** in the GUI or web page, or use the command line. It replaces the color that Steam
-or the game sets, on DualShock 4 and DualSense. The brightness cap and idle/low-battery dimming still apply, so
-raise **Lightbar Cap** if the color looks dark.
+Turn on **Your Own Color** in the GUI or web page, or use the command line. It replaces the color that Steam
+or the game sets, on DualShock 4 and DualSense. The brightness and idle/low-battery dimming still apply, so
+raise **Brightness** if the color looks dark.
 
 ```bash
-psctrl set lightbar_color "#ff8800"
-psctrl set lightbar_color off
+dummycontroller set lightbar_color "#ff8800"
+dummycontroller set lightbar_color off
 ```
 
 ### Effects
 
-**Lightbar Effect** makes it move: Breathing, Heartbeat, Fade Between Two Colors and React to Buttons use your custom
+**Effect** makes it move: Breathing, Heartbeat, Fade Between Two Colors and React to Buttons use your own
 color (or the game's), while Rainbow, Fire, Police and Battery Level have their own. **Effect Speed** goes from a
 quarter to double speed. From the command line:
 
 ```bash
-psctrl set lightbar_effect rainbow   # none, breathing, heartbeat, fade, react, rainbow, fire, police, battery
-psctrl set lightbar_second_color "#00ffaa"   # what fade goes to
-psctrl set lightbar_effect_speed_pct 50
+dummycontroller set lightbar_effect rainbow   # none, breathing, heartbeat, fade, react, rainbow, fire, police, battery
+dummycontroller set lightbar_second_color "#00ffaa"   # what fade goes to
+dummycontroller set lightbar_effect_speed_pct 50
 ```
 
 A moving light sends up to 20 small packets a second, which costs a little battery. It stops when the lightbar turns
 off because you're idle. If another app sets a color, such as DummyLauncher for a game, it shows instead of an effect
 with its own colors until that app puts yours back.
 
+### OpenRGB and SignalRGB
+
+**Color Comes From** makes the lightbar match the rest of your desk. Effects and your own color wait meanwhile, and come
+back when the other program closes. Brightness and dimming still apply.
+
+- **OpenRGB:** press **Start Server** on its SDK Server tab (there is a setting to do that at startup). Then choose the
+  **Device to Follow**; the lightbar gets the color in the middle of it. Leave the controller itself out: that would be following itself.
+- **SignalRGB** (Linux beta): choosing it puts a small plugin in `Documents/WhirlwindFX/Plugins`. Restart SignalRGB once,
+  and **Controller Light Bar** shows up with your devices, where you can place it on the canvas. To remove it, delete `DummyController.js` there.
+
+```bash
+dummycontroller set lightbar_source openrgb   # own, openrgb, signalrgb
+dummycontroller set openrgb_device "My Keyboard"
+```
+
+### When You Stop Playing
+
+The lightbar can stay on, dim, or turn off, after a time you choose. If it dims, it can also turn off some time later,
+before the controller itself turns off. The settings are `lightbar_idle` (`keep`, `dim`, `off`), `lightbar_idle_seconds`,
+`lightbar_idle_dim_pct` and `lightbar_idle_off_seconds`.
+
 ## Xbox and Switch Pro Controllers
 
-psctrl takes these over completely too: games and Steam only get what comes out of its virtual controller. Button
+DummyController takes these over completely too: games and Steam only get what comes out of its virtual controller. Button
 combinations for DummyDeck, the controller DummyTuber's avatar holds, rumble effects, idle disconnect (on Bluetooth)
 and hiding work the same. What differs:
 
@@ -92,7 +125,7 @@ and hiding work the same. What differs:
 - There's no lightbar, battery voltage, or motion sensors. Tilt controls set up in Steam won't work, because the virtual controller has none.
 - The battery level shows if the Linux driver reports one. The Switch Pro controller only has five steps.
 - The Switch Pro controller's buttons count **by where they are**, so B (at the bottom) is the game's A. Turn on
-  **Switch Pro: Go by the Letters** to make A the game's A.
+  **Go by the Letters** to make A the game's A.
 - An Xbox controller on a cable or USB adapter can still be listed in Steam if Steam was open first, but it does nothing there.
 
 Other makers' Xbox controllers work when they use the kernel's `xpad` driver. One controller is used at a time, and a
@@ -102,29 +135,29 @@ After updating from an older version, click **Set Up** again so that the hiding 
 
 ## Hiding the Real Controller From Steam
 
-While psctrl runs, Steam and games can only open the virtual controller, which avoids double input. When it
-stops, the real controller becomes available again. A small root service (`psctrl-hide`) does this, because
-`psctrld` runs as the same user as Steam. It re-registers the controller at that moment, so programs that already
-had it open lose it. To turn it off: `psctrl set hide_physical_controller off`.
+While DummyController runs, Steam and games can only open the virtual controller, which avoids double input. When it
+stops, the real controller becomes available again. A small root service (`dummycontroller-hide`) does this, because
+`dummycontrollerd` runs as the same user as Steam. It re-registers the controller at that moment, so programs that already
+had it open lose it. To turn it off: `dummycontroller set hide_physical_controller off`.
 
 To remove the service:
 
 ```bash
-sudo systemctl disable --now psctrl-hide.socket psctrl-hide.service
-sudo rm -rf /usr/local/lib/psctrl /etc/systemd/system/psctrl-hide.* /etc/udev/rules.d/72-psctrl-hide.rules
+sudo systemctl disable --now dummycontroller-hide.socket dummycontroller-hide.service
+sudo rm -rf /usr/local/lib/dummycontroller /etc/systemd/system/dummycontroller-hide.* /etc/udev/rules.d/72-dummycontroller-hide.rules
 ```
 
 ## Tray Icon
 
-Closing the window keeps psctrl in the system tray, with the battery level in its tooltip. Click the icon to open
+Closing the window keeps DummyController in the system tray, with the battery level in its tooltip. Click the icon to open
 the window, or right-click it to quit. On desktops without a tray, closing the window quits.
 
-The app runs the relay (`psctrld`) itself. Quitting stops it and gives the controller back to Steam. To have it
-from login on, tick **Start at Login** in the tray menu. Without a desktop, run `psctrld` on its own.
+The app runs the relay (`dummycontrollerd`) itself. Quitting stops it and gives the controller back to Steam. To have it
+from login on, tick **Start at Login** in the tray menu. Without a desktop, run `dummycontrollerd` on its own.
 
 ## Battery Monitoring
 
-`psctrl battery`, the GUI, and the web page show:
+`dummycontroller battery`, the GUI, and the web page show:
 
 | Reading | Source |
 |---|---|
@@ -137,12 +170,10 @@ The estimates are averages, need at least one battery step (often 30+ minutes) t
 original battery's capacity. For a worn or replaced battery, set the real one:
 
 ```bash
-psctrl set battery_capacity_mah 1300
+dummycontroller set battery_capacity_mah 1300
 ```
 
-To stop voltage requests: `psctrl set read_battery_voltage off`. Changes made with `psctrl set` last until the
-daemon restarts; put them in `~/.config/psctrl/config.toml` to keep them. Only the lightbar color, its effect and hiding the
-real controller are saved there for you.
+To stop voltage requests: `dummycontroller set read_battery_voltage off`.
 
 ## DummyDeck
 
@@ -155,20 +186,23 @@ real controller are saved there for you.
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, and `.desktop` launcher.
-- `psctrl/gui.py` — Native PyQt6 desktop GUI (`psctrl-gui`) with live telemetry cards, Sony/Xbox switcher, sliders/toggles, and event log.
-- `psctrl/web/index.html` — Lightweight browser monitor served by `psctrld`.
-- `psctrl/combos.py` — Button combinations for other apps (`GET /api/combos`).
-- `psctrl/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).
-- `psctrl/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
-- `psctrl/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
-- `psctrl/gamepads.py` — Xbox and Switch Pro controllers, through the kernel's input events.
-- `psctrl/lightbar.py` — The lightbar effects.
-- `psctrl/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
-- `psctrl/protocol.py` — Sony VID/PID database, Bluetooth CRC32 checksums (`0xA1`/`0xA2`), DS4/DualSense report parsers, IMU masking, and output report transforms.
-- `psctrl/cli.py` — CLI client (`psctrl status`, `psctrl mode sony|xbox`, `psctrl set <key> <val>`, `psctrl disconnect`).
-- `psctrl/service.py` — Runs `psctrld` as part of the app and replaces one left over from an older version.
-- `psctrl/hiding.py`, `config/psctrl-hide*`, `config/72-psctrl-hide.rules` — Root helper that hides the real controller, and its client.
-- `config/71-psctrl.rules`, `config/psctrl-gui.desktop`, `config/default_config.toml` — System integration configs.
+- `dummycontroller/gui.py` — Native PyQt6 desktop GUI (`dummycontroller-gui`) with live telemetry cards, Sony/Xbox switcher, sliders/toggles, and event log.
+- `dummycontroller/web/index.html` — Lightweight browser monitor served by `dummycontrollerd`.
+- `dummycontroller/combos.py` — Button combinations for other apps (`GET /api/combos`).
+- `dummycontroller/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).
+- `dummycontroller/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
+- `dummycontroller/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
+- `dummycontroller/gamepads.py` — Xbox and Switch Pro controllers, through the kernel's input events.
+- `dummycontroller/lightbar.py` — The lightbar effects.
+- `dummycontroller/rgb_sources.py`, `dummycontroller/web/signalrgb_plugin.js` — The lightbar color from OpenRGB and SignalRGB.
+- `dummycontroller/settings_menu.py` — Which settings the GUI and web page show for which controller.
+- `dummycontroller/from_psctrl.py`, `packaging/remove-psctrl.sh` — Take over from psctrl, its name up to 0.7.
+- `dummycontroller/power.py` — Idle auto-disconnect with stick-drift deadzone, lightbar dimming/scaling, outbound packet deduplication, TX rate limiting, and BlueZ D-Bus disconnect helper.
+- `dummycontroller/protocol.py` — Sony VID/PID database, Bluetooth CRC32 checksums (`0xA1`/`0xA2`), DS4/DualSense report parsers, IMU masking, and output report transforms.
+- `dummycontroller/cli.py` — CLI client (`dummycontroller status`, `dummycontroller mode sony|xbox`, `dummycontroller set <key> <val>`, `dummycontroller disconnect`).
+- `dummycontroller/service.py` — Runs `dummycontrollerd` as part of the app and replaces one left over from an older version.
+- `dummycontroller/hiding.py`, `config/dummycontroller-hide*`, `config/72-dummycontroller-hide.rules` — Root helper that hides the real controller, and its client.
+- `config/71-dummycontroller.rules`, `config/dummycontroller-gui.desktop`, `config/default_config.toml` — System integration configs.
 
 ## Running Tests
 
@@ -178,7 +212,7 @@ python3 -m unittest discover -s tests -v
 
 ## Releasing
 
-Set the version in `psctrl/__init__.py`, `pyproject.toml`, and `PKGBUILD`, commit, then push a matching tag
+Set the version in `dummycontroller/__init__.py`, `pyproject.toml`, and `PKGBUILD`, commit, then push a matching tag
 such as `v0.1.0`, or publish a release with that new tag on GitHub. GitHub Actions builds, tests, and publishes the AppImage.
 
 Describe the changes in `release-notes/<tag>.md`, such as `release-notes/v0.5.0.md`, and commit it before publishing. Leave

@@ -1,4 +1,4 @@
-"""Native desktop GUI for psctrl (PyQt6 — ideal for CachyOS / Arch KDE Plasma)."""
+"""Native desktop GUI for DummyController (PyQt6 — ideal for CachyOS / Arch KDE Plasma)."""
 
 from __future__ import annotations
 
@@ -18,22 +18,19 @@ import urllib.error
 import urllib.request
 import zlib
 
-from . import __version__, appimage
+from . import __version__, appimage, from_psctrl, settings_menu
 from .daemon import load_config_file
-from .lightbar import EFFECTS, uses_color
 from .power import _host_env
 from .service import CONFIG_PATH, OwnedDaemon, stop_process
 
-from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSocketNotifier, Qt, QTimer
+from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSize, QSocketNotifier, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QCheckBox,
     QColorDialog,
     QComboBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -55,7 +52,7 @@ QMainWindow, QWidget {
     font-family: "Noto Sans", "Inter", sans-serif;
     font-size: 13px;
 }
-QLabel, QCheckBox, QScrollArea, QWidget#Controls {
+QLabel, QCheckBox, QSlider, QScrollArea, QWidget#Controls {
     background-color: transparent;
 }
 QFrame#Card {
@@ -95,10 +92,25 @@ QComboBox QAbstractItemView {
 QPushButton:hover {
     background-color: #2b3244;
 }
-QPushButton#ModeBtn:checked {
-    background-color: #1e3a5f;
-    border-color: #3b82f6;
-    color: #93c5fd;
+QLabel#Section {
+    font-size: 14px;
+    font-weight: 700;
+    margin-top: 12px;
+}
+QSlider::groove:horizontal {
+    background-color: #2a2f3e;
+    height: 4px;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background-color: #3b82f6;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    background-color: #eef1f7;
+    width: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
 }
 QFrame#Banner {
     background-color: #2d2410;
@@ -120,7 +132,7 @@ QTextEdit {
 """
 
 
-AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "psctrl-gui.desktop"
+AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "dummycontroller-gui.desktop"
 
 
 class ApiClient:
@@ -210,7 +222,7 @@ class BatteryChartWidget(QWidget):
 
 
 def app_icon() -> QIcon:
-    for name in ("psctrl", "input-gaming"):
+    for name in ("dummycontroller", "input-gaming"):
         icon = QIcon.fromTheme(name)
         if not icon.isNull():
             return icon
@@ -234,7 +246,7 @@ class SingleInstance:
     """Lets a second launch bring up the running window instead of opening another."""
 
     def __init__(self, name: str) -> None:
-        self._path = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/psctrl-{os.getuid()}") / f"{name}.sock"
+        self._path = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/dummycontroller-{os.getuid()}") / f"{name}.sock"
         self._listener: socket.socket | None = None
         self._notifier: QSocketNotifier | None = None
 
@@ -253,6 +265,14 @@ class SingleInstance:
         if not same:
             stop_process(pid, timeout=10.0)
         return same
+
+    @staticmethod
+    def close_psctrl() -> None:
+        """Close this app from when it was called psctrl: only one of them can have the controller."""
+        old = SingleInstance("psctrl-gui")
+        if not os.environ.get("XDG_RUNTIME_DIR"):
+            old._path = Path(f"/tmp/psctrl-{os.getuid()}/psctrl-gui.sock")
+        old.show_running()
 
     def listen(self, on_show) -> None:
         try:
@@ -286,17 +306,150 @@ class SingleInstance:
             self._path.unlink(missing_ok=True)
 
 
-class PsctrlWindow(QMainWindow):
+class Switch(QCheckBox):
+    """A check box that shows as a switch: the style sheet's own can't be told from nothing while it's off."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(36, 20)
+
+    minimumSizeHint = sizeHint  # noqa: N815
+
+    def hitButton(self, pos) -> bool:  # noqa: N802
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        body = QRectF(1, self.height() / 2 - 9, 34, 18)
+        p.setPen(QPen(QColor("#93c5fd" if self.hasFocus() else "#3b82f6" if self.isChecked() else "#4a5268"), 1))
+        p.setBrush(QColor("#3b82f6" if self.isChecked() else "#232836"))
+        p.drawRoundedRect(body, 9, 9)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#eef1f7" if self.isChecked() else "#8b93a7"))
+        p.drawEllipse(QPointF(body.right() - 9 if self.isChecked() else body.left() + 9, body.center().y()), 6, 6)
+
+
+class SettingRow(QWidget):
+    """A setting's name and hint, with its control on the right."""
+
+    def __init__(self, setting: settings_menu.Setting, change) -> None:
+        super().__init__()
+        self.setting = setting
+        self.setObjectName("Controls")
+        self._change = lambda value: change({setting.key: value})
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 3, 0, 3)
+        words = QVBoxLayout()
+        words.setSpacing(0)
+        words.addWidget(QLabel(setting.label))
+        if setting.hint:
+            hint = QLabel(setting.hint)
+            hint.setObjectName("Muted")
+            hint.setWordWrap(True)
+            words.addWidget(hint)
+        lay.addLayout(words, stretch=1)
+        self._color = "#0000ff"  # what ticking the box of an optional color starts with
+        getattr(self, f"_build_{setting.kind}")(lay)
+
+    def _build_switch(self, lay: QHBoxLayout) -> None:
+        self.box = Switch()
+        self.box.setAccessibleName(self.setting.label)
+        self.box.clicked.connect(lambda on: self._change(on != self.setting.invert))
+        lay.addWidget(self.box)
+
+    def _show_switch(self, value, _status: dict) -> None:
+        self.box.setChecked(bool(value) != self.setting.invert)
+
+    def _build_choice(self, lay: QHBoxLayout) -> None:
+        self.menu = QComboBox()
+        self.menu.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.menu.setAccessibleName(self.setting.label)
+        self._fill([(label, key) for key, label in self.setting.choices])
+        self.menu.activated.connect(lambda i: self._change(self.menu.itemData(i)))
+        lay.addWidget(self.menu)
+
+    def _fill(self, choices: list[tuple[str, str]]) -> None:
+        self._choices = choices
+        self.menu.clear()
+        for label, key in choices:
+            self.menu.addItem(label, key)
+
+    def _show_choice(self, value, _status: dict) -> None:
+        if not self.menu.view().isVisible():
+            self.menu.setCurrentIndex(self.menu.findData(value))
+
+    _build_device = _build_choice
+
+    def _show_device(self, value, status: dict) -> None:
+        devices = (status.get("rgb") or {}).get("devices") or []
+        choices = [("The First One", "")] + [(name, name) for name in dict.fromkeys(devices + ([value] if value else []))]
+        if choices != self._choices and not self.menu.view().isVisible():
+            self._fill(choices)
+        self._show_choice(value, status)
+
+    def _build_color(self, lay: QHBoxLayout) -> None:
+        self.box = Switch()
+        self.box.setAccessibleName(self.setting.label)
+        self.box.setVisible(self.setting.optional)
+        self.box.clicked.connect(lambda on: self._change(self._color if on else ""))
+        self.swatch = QPushButton()
+        self.swatch.setFixedSize(72, 26)
+        self.swatch.setAccessibleName(f"Choose: {self.setting.label}")
+        self.swatch.clicked.connect(self._pick)
+        lay.addWidget(self.box)
+        lay.addWidget(self.swatch)
+
+    def _pick(self) -> None:
+        color = QColorDialog.getColor(QColor(self._color), self.window(), self.setting.label)
+        if color.isValid():
+            self._change(color.name())
+
+    def _show_color(self, value, _status: dict) -> None:
+        self._color = value or self._color
+        self.box.setChecked(bool(value))
+        border = "#eef1f7" if value else "#2a2f3e"
+        self.swatch.setStyleSheet(f"background-color: {self._color}; border: 1px solid {border}; padding: 0;")
+
+    def _build_slider(self, lay: QHBoxLayout) -> None:
+        st = self.setting
+        self.value = QLabel("—")
+        self.value.setMinimumWidth(84)
+        self.value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setAccessibleName(st.label)
+        self.slider.setFixedWidth(150)
+        self.slider.setRange(round(st.low / st.step), round(st.high / st.step))
+        self.slider.valueChanged.connect(lambda _v: self.value.setText(settings_menu.show_value(st, self._slid())))
+        self.slider.sliderReleased.connect(self._send_slider)
+        # Keys and clicks beside the handle; while it's dragged, only the release counts
+        self.slider.actionTriggered.connect(lambda _a: None if self.slider.isSliderDown() else QTimer.singleShot(0, self._send_slider))
+        lay.addWidget(self.slider)
+        lay.addWidget(self.value)
+
+    def _slid(self) -> float:
+        return round(self.slider.value() * self.setting.step, 2) if self.setting.step < 1 else int(self.slider.value() * self.setting.step)
+
+    def _send_slider(self) -> None:
+        self._change(self._slid())
+
+    def _show_slider(self, value, _status: dict) -> None:
+        if not self.slider.isSliderDown():
+            self.slider.setValue(round(value / self.setting.step))
+            self.value.setText(settings_menu.show_value(self.setting, value))  # it can be between two steps
+
+    def show_value(self, status: dict) -> None:
+        getattr(self, f"_show_{self.setting.kind}")(status["config"][self.setting.key], status)
+
+
+class ControllerWindow(QMainWindow):
     def __init__(self, base_url: str, daemon: OwnedDaemon | None = None) -> None:
         super().__init__()
         self._daemon = daemon
         self._started = time.monotonic()
         self.api = ApiClient(base_url)
         self._syncing = False
-        self._color = "#0000ff"  # what ticking the box starts with
-        self._second_color = "#ff00ff"
         self._quitting = False
-        self.setWindowTitle("psctrl — Controller Power & Relay Monitor")
+        self.setWindowTitle("DummyController")
         self.resize(960, 800)
         self._build_ui()
         self._build_tray()
@@ -327,9 +480,9 @@ class PsctrlWindow(QMainWindow):
         self._system_ready = share is None or appimage.system_ready(share)
         needed = not self._system_ready or (share is not None and not appimage.app_ready())
         self.lbl_setup.setText(
-            "Add this version of psctrl to your app menu."
+            "Add this version of DummyController to your app menu."
             if self._system_ready
-            else "psctrl needs to be set up on this computer, or updated, to hide the real controller from Steam. "
+            else "DummyController needs to be set up on this computer, or updated, to hide the real controller from Steam. "
             "Your desktop will ask for your password."
         )
         self.banner.setVisible(needed)
@@ -341,8 +494,8 @@ class PsctrlWindow(QMainWindow):
         env = QProcessEnvironment()
         for key, value in {
             **_host_env(),
-            "PSCTRL_ELEVATE": "pkexec",
-            "PSCTRL_SKIP_ROOT": "1" if self._system_ready else "",
+            "DUMMYCONTROLLER_ELEVATE": "pkexec",
+            "DUMMYCONTROLLER_SKIP_ROOT": "1" if self._system_ready else "",
         }.items():
             env.insert(key, value)
         self.btn_setup.setEnabled(False)
@@ -371,13 +524,16 @@ class PsctrlWindow(QMainWindow):
             self.lbl_setup.setText(
                 f"Setup did not finish: {details}\nYou can also run it in a terminal:  \"{os.environ.get('APPIMAGE')}\" setup"
             )
-        elif restart:
+        else:
+            if AUTOSTART.exists():
+                self._set_autostart(True)  # with the copy in the app menu, not the download
+        if code == 0 and restart:
             self._daemon.restart()  # it hides the controller when it starts
 
     def _build_tray(self) -> None:
         self.tray = QSystemTrayIcon(app_icon(), self)
         menu = QMenu(self)
-        menu.addAction("Open psctrl", self.show_window)
+        menu.addAction("Open DummyController", self.show_window)
         self.act_battery = menu.addAction("Battery: —")
         self.act_battery.setEnabled(False)
         menu.addSeparator()
@@ -385,6 +541,8 @@ class PsctrlWindow(QMainWindow):
         if self._daemon:
             act = menu.addAction("Start at Login")
             act.setCheckable(True)
+            if from_psctrl.take_over_login(AUTOSTART):
+                self._set_autostart(True)
             act.setChecked(AUTOSTART.exists())
             act.toggled.connect(self._set_autostart)
         menu.addAction("Quit", self.quit)
@@ -399,9 +557,9 @@ class PsctrlWindow(QMainWindow):
                 return
             installed = appimage.installed_app()  # stays put, unlike a download
             path = str(installed) if installed.exists() else os.environ.get("APPIMAGE")
-            command = f'"{path}" gui' if os.environ.get("APPIMAGE") else f'"{shutil.which("psctrl-gui") or "psctrl-gui"}"'
+            command = f'"{path}" gui' if os.environ.get("APPIMAGE") else f'"{shutil.which("dummycontroller-gui") or "dummycontroller-gui"}"'
             AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
-            AUTOSTART.write_text(f"[Desktop Entry]\nType=Application\nName=psctrl\nExec={command} --tray\nIcon=psctrl\n")
+            AUTOSTART.write_text(f"[Desktop Entry]\nType=Application\nName=DummyController\nExec={command} --tray\nIcon=dummycontroller\n")
         except OSError as exc:
             self.lbl_ctrl.setText(f"Could not change the login setting: {exc}")
 
@@ -471,9 +629,9 @@ class PsctrlWindow(QMainWindow):
         # Header
         hdr = QHBoxLayout()
         title_box = QVBoxLayout()
-        title = QLabel("psctrl — Controller Power & Relay Monitor")
+        title = QLabel("DummyController")
         title.setObjectName("Title")
-        self.lbl_ctrl = QLabel("Connecting to psctrld…")
+        self.lbl_ctrl = QLabel("Connecting to the controller service…")
         self.lbl_ctrl.setObjectName("Muted")
         self.lbl_ctrl.setWordWrap(True)
         self.lbl_ctrl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -515,108 +673,40 @@ class PsctrlWindow(QMainWindow):
         card_lay.addWidget(scroll)
         ctrl_lay = QVBoxLayout(controls)
         ctrl_lay.setContentsMargins(16, 14, 16, 14)
-        ctrl_lay.setSpacing(10)
+        ctrl_lay.setSpacing(4)
 
-        mode_row = QHBoxLayout()
-        self.btn_sony = QPushButton("Native Sony (uhid)")
-        self.btn_xbox = QPushButton("Xbox 360 (uinput)")
-        for b in (self.btn_sony, self.btn_xbox):
-            b.setObjectName("ModeBtn")
-            b.setCheckable(True)
-        self.mode_group = QButtonGroup(self)
-        self.mode_group.addButton(self.btn_sony)
-        self.mode_group.addButton(self.btn_xbox)
-        self.btn_sony.clicked.connect(lambda: self._set_cfg({"output_mode": "sony"}))
-        self.btn_xbox.clicked.connect(lambda: self._set_cfg({"output_mode": "xbox"}))
-        mode_row.addWidget(self.btn_sony)
-        mode_row.addWidget(self.btn_xbox)
-        ctrl_lay.addLayout(mode_row)
-
-        self.checks: dict[str, QCheckBox] = {}
-        check_specs = [
-            ("hide_physical_controller", "Hide Real Controller From Steam and Games"),
-            ("idle_disconnect_enabled", "Idle Auto-Disconnect (BlueZ power off)"),
-            ("dim_on_low_battery", "Dim Lightbar on Low Battery (≤20%)"),
-            ("lightbar_off_when_idle", "Turn Lightbar Off When Idle (60s)"),
-            ("deduplicate_output_reports", "Deduplicate Identical Output Reports"),
-            ("suppress_imu", "Suppress IMU (Zero Gyro/Accel Bytes)"),
-            ("suppress_rumble", "Suppress Rumble / Haptics"),
-            ("release_adaptive_triggers", "Release Adaptive Trigger Holding Torque"),
-            ("spoof_edge_as_dualsense", "Spoof DualSense Edge as Standard DS5"),
-            ("switch_buttons_by_label", "Switch Pro: Go by the Letters (A Is A)"),
-            ("read_battery_voltage", "Read Battery Voltage (DualSense, once a minute)"),
-        ]
-        for key, label in check_specs:
-            cb = QCheckBox(label)
-            cb.toggled.connect(lambda checked, k=key: self._set_cfg({k: checked}))
-            self.checks[key] = cb
-            ctrl_lay.addWidget(cb)
-
-        color_row = QHBoxLayout()
-        self.chk_color = QCheckBox("Custom Lightbar Color")
-        self.chk_color.toggled.connect(lambda on: self._set_cfg({"lightbar_color": self._color if on else ""}))
-        self.btn_color = QPushButton()
-        self.btn_color.setFixedSize(72, 26)
-        self.btn_color.setToolTip("Choose the lightbar color")
-        self.btn_color.clicked.connect(self._pick_color)
-        self._show_color(False)
-        color_row.addWidget(self.chk_color)
-        color_row.addStretch()
-        color_row.addWidget(self.btn_color)
-        ctrl_lay.addLayout(color_row)
-
-        effect_row = QHBoxLayout()
-        self.cmb_effect = QComboBox()
-        for key, (label, _) in EFFECTS.items():
-            self.cmb_effect.addItem(label, key)
-        self.cmb_effect.activated.connect(lambda i: self._set_cfg({"lightbar_effect": self.cmb_effect.itemData(i)}))
-        self.btn_second = QPushButton()
-        self.btn_second.setFixedSize(72, 26)
-        self.btn_second.setToolTip("Choose the color to fade to")
-        self.btn_second.clicked.connect(self._pick_second_color)
-        self.btn_second.hide()
-        effect_row.addWidget(QLabel("Lightbar Effect"))
-        effect_row.addStretch()
-        effect_row.addWidget(self.btn_second)
-        effect_row.addWidget(self.cmb_effect)
-        ctrl_lay.addLayout(effect_row)
-
-        grid = QGridLayout()
-        self.sliders: dict[str, tuple[QSlider, QLabel, float, str]] = {}
-        slider_specs = [
-            ("idle_timeout_seconds", "Idle Timeout", 30, 1800, 1.0, "s"),
-            ("stick_deadzone", "Stick Deadzone", 0, 30, 0.01, ""),
-            ("lightbar_brightness_pct", "Lightbar Cap", 0, 100, 1.0, "%"),
-            ("lightbar_effect_speed_pct", "Effect Speed", 25, 200, 1.0, "%"),
-            ("battery_capacity_mah", "Battery Capacity (0 = original)", 0, 5000, 1.0, " mAh"),
-            ("output_rate_limit_hz", "Output TX Rate Cap", 0, 120, 1.0, " Hz"),
-        ]
-        for row, (key, label, lo, hi, scale, unit) in enumerate(slider_specs):
-            lbl = QLabel(label)
-            val_lbl = QLabel("—")
-            val_lbl.setMinimumWidth(64)
-            val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            sld = QSlider(Qt.Orientation.Horizontal)
-            sld.setRange(lo, hi)
-            sld.valueChanged.connect(
-                lambda v, vl=val_lbl, sc=scale, u=unit: vl.setText(f"{v * sc:.2f}{u}" if sc < 1 else f"{int(v * sc)}{u}")
-            )
-            sld.sliderReleased.connect(
-                lambda k=key, s=sld, sc=scale: self._set_cfg({k: round(s.value() * sc, 2) if sc < 1 else int(s.value() * sc)})
-            )
-            self.sliders[key] = (sld, val_lbl, scale, unit)
-            grid.addWidget(lbl, row, 0)
-            grid.addWidget(sld, row, 1)
-            grid.addWidget(val_lbl, row, 2)
-        ctrl_lay.addLayout(grid)
+        self.lbl_model = QLabel("No Controller Connected")
+        self.lbl_model.setObjectName("Title")
+        self.lbl_connect = QLabel("Connect one and its settings show up here.")
+        self.lbl_connect.setObjectName("Muted")
+        self.lbl_connect.setWordWrap(True)
+        ctrl_lay.addWidget(self.lbl_model)
+        ctrl_lay.addWidget(self.lbl_connect)
+        self.rows: list[tuple[QLabel, list[SettingRow]]] = []
+        for section in settings_menu.SECTIONS:
+            heading = QLabel(section.title)
+            heading.setObjectName("Section")
+            ctrl_lay.addWidget(heading)
+            rows = []
+            for setting in section.settings:
+                row = SettingRow(setting, self._set_cfg)
+                ctrl_lay.addWidget(row)
+                rows.append(row)
+                if setting.key == "lightbar_source":
+                    self.lbl_rgb = QLabel()
+                    self.lbl_rgb.setObjectName("Muted")
+                    self.lbl_rgb.setWordWrap(True)
+                    ctrl_lay.addWidget(self.lbl_rgb)
+            self.rows.append((heading, rows))
+        ctrl_lay.addStretch()
 
         actions = QHBoxLayout()
-        btn_disc = QPushButton("Disconnect Controller")
-        btn_disc.setObjectName("Danger")
-        btn_disc.clicked.connect(self._disconnect_now)
+        self.btn_disc = QPushButton("Disconnect Controller")
+        self.btn_disc.setObjectName("Danger")
+        self.btn_disc.clicked.connect(self._disconnect_now)
         btn_reset = QPushButton("Reset Counters")
         btn_reset.clicked.connect(self._reset_stats)
-        actions.addWidget(btn_disc)
+        actions.addWidget(self.btn_disc)
         actions.addWidget(btn_reset)
         actions.addStretch()
         ctrl_lay.addLayout(actions)
@@ -669,21 +759,6 @@ class PsctrlWindow(QMainWindow):
         except urllib.error.URLError:
             pass
 
-    def _show_color(self, on: bool) -> None:
-        border = "#eef1f7" if on else "#2a2f3e"
-        self.btn_color.setStyleSheet(f"background-color: {self._color}; border: 1px solid {border}; padding: 0;")
-
-    def _pick_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._color), self, "Lightbar Color")
-        if color.isValid():
-            self._color = color.name()
-            self._set_cfg({"lightbar_color": self._color})
-
-    def _pick_second_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._second_color), self, "Color to Fade To")
-        if color.isValid():
-            self._set_cfg({"lightbar_second_color": color.name()})
-
     def _disconnect_now(self) -> None:
         try:
             self.api.post("/api/disconnect", {})
@@ -716,7 +791,7 @@ class PsctrlWindow(QMainWindow):
                 self.lbl_ctrl.setText("Starting the controller service…")
             else:
                 reason = self._daemon.error if self._daemon and self._daemon.error else exc.reason
-                self.lbl_ctrl.setText(f"Cannot reach psctrld at {self.api.base_url} ({reason})")
+                self.lbl_ctrl.setText(f"Cannot reach the controller service at {self.api.base_url} ({reason})")
             return
 
         # An exception in a Qt slot, or here on startup, closes the app without a word
@@ -724,27 +799,45 @@ class PsctrlWindow(QMainWindow):
             self._show_status(d)
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             self.lbl_badge.setText("INCOMPATIBLE DAEMON")
-            self.lbl_ctrl.setText(f"Unexpected answer from psctrld ({exc!r})")
+            self.lbl_ctrl.setText(f"Unexpected answer from the controller service ({exc!r})")
+
+    def _show_settings(self, d: dict) -> None:
+        """Only what the connected controller can do, and what matters with the settings as they are."""
+        c, can = d.get("controller"), d.get("capabilities")
+        if "capabilities" not in d:  # an older daemon
+            can = [row.setting.needs for _, rows in self.rows for row in rows]
+        self.lbl_model.setText(c.get("short_name", c["name"]) if c else "No Controller Connected")
+        self.lbl_connect.setVisible(not c)
+        self.btn_disc.setVisible(bool(c) and c["bus"] == "bluetooth")
+        rgb = (d.get("rgb") or {}).get("message", "") if can and "lightbar" in can else ""
+        self.lbl_rgb.setText(rgb)
+        self.lbl_rgb.setVisible(bool(rgb))
+        for heading, rows in self.rows:
+            shown = [row for row in rows if settings_menu.is_shown(row.setting, can, d["config"])]
+            for row in rows:
+                if row in shown:
+                    row.show_value(d)
+                row.setVisible(row in shown)
+            heading.setVisible(bool(shown))
 
     def _show_battery_in_tray(self, telemetry: dict | None) -> None:
         pct = telemetry["battery_pct"] if telemetry else None
-        text = "psctrl service offline" if telemetry is None else "Battery: —" if pct is None else f"Battery: {pct}%"
+        text = "Controller service offline" if telemetry is None else "Battery: —" if pct is None else f"Battery: {pct}%"
         if pct is not None and telemetry["charging"]:
             text += " (charging)"
         self.act_battery.setText(text)
-        self.tray.setToolTip(f"psctrl · {text}")
+        self.tray.setToolTip(f"DummyController · {text}")
 
     def _show_status(self, d: dict) -> None:
         c = d.get("controller")
         t = d["telemetry"]
-        cfg = d["config"]
 
         sim_prefix = "SIM · " if d.get("simulate") else ""
         self.lbl_badge.setText(sim_prefix + ("XBOX 360 MODE" if d["active_mode"] == "xbox" else "NATIVE SONY MODE"))
         self.lbl_ctrl.setText(
             f"{c['name']} · {c['vid']}:{c['pid']} · {c['uniq'] or 'no MAC'} ({c['bus']})"
             if c
-            else "No Sony controller connected"
+            else "No controller connected"
         )
         if d.get("physical_hidden"):
             self.lbl_ctrl.setText(f"{self.lbl_ctrl.text()} · hidden from Steam (checked)")
@@ -772,35 +865,7 @@ class PsctrlWindow(QMainWindow):
 
         self._syncing = True
         try:
-            self.btn_sony.setChecked(cfg["output_mode"] == "sony")
-            self.btn_xbox.setChecked(cfg["output_mode"] == "xbox")
-            for k, cb in self.checks.items():
-                cb.setEnabled(k in cfg)  # an older daemon lacks newer settings
-                if k not in cfg:
-                    continue
-                cb.setChecked(bool(cfg[k]))
-            color = cfg.get("lightbar_color")
-            effect = cfg.get("lightbar_effect")
-            settable = color is not None and uses_color(effect or "none")
-            self.chk_color.setEnabled(settable)
-            self.btn_color.setEnabled(settable)
-            self.cmb_effect.setEnabled(effect is not None)
-            if not self.cmb_effect.view().isVisible():
-                self.cmb_effect.setCurrentIndex(max(0, self.cmb_effect.findData(effect or "none")))
-            self._second_color = cfg.get("lightbar_second_color") or "#000000"
-            self.btn_second.setStyleSheet(f"background-color: {self._second_color}; border: 1px solid #eef1f7; padding: 0;")
-            self.btn_second.setVisible(effect == "fade")
-            self.chk_color.setChecked(bool(color))
-            self._color = color or self._color
-            self._show_color(bool(color))
-            for k, (sld, val_lbl, sc, unit) in self.sliders.items():
-                sld.setEnabled(k in cfg)
-                if k not in cfg:
-                    continue
-                if not sld.isSliderDown():
-                    raw_val = cfg[k]
-                    sld.setValue(int(round(raw_val / sc)))
-                    val_lbl.setText(f"{raw_val:.2f}{unit}" if sc < 1 else f"{int(raw_val)}{unit}")
+            self._show_settings(d)
         finally:
             self._syncing = False
 
@@ -822,35 +887,37 @@ class PsctrlWindow(QMainWindow):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="psctrl-gui", description="Desktop app for psctrl. Runs psctrld while it is open.")
-    parser.add_argument("--url", help="Only show a psctrld that runs elsewhere, e.g. http://127.0.0.1:8741")
+    parser = argparse.ArgumentParser(prog="dummycontroller-gui", description="DummyController. Runs the controller service while it is open.")
+    parser.add_argument("--url", help="Only show a daemon that runs elsewhere, e.g. http://127.0.0.1:8741")
     parser.add_argument("--simulate", action="store_true", help="Try it without a controller")
     parser.add_argument("--tray", action="store_true", help="Start in the system tray")
     args = parser.parse_args(argv)
 
     app = QApplication(sys.argv)
-    app.setApplicationName("psctrl")
-    app.setDesktopFileName("psctrl-gui")
+    app.setApplicationName("DummyController")
+    app.setDesktopFileName("dummycontroller-gui")
     app.setStyleSheet(DARK_QSS)
     app.setQuitOnLastWindowClosed(False)  # closing hides to the tray; see closeEvent
-    instance = SingleInstance("psctrl-gui" + (f"-{zlib.crc32(args.url.encode()):x}" if args.url else ""))
+    instance = SingleInstance("dummycontroller-gui" + (f"-{zlib.crc32(args.url.encode()):x}" if args.url else ""))
     if instance.show_running():
         return 0
 
     daemon = None
     url = args.url
     if not url:
+        SingleInstance.close_psctrl()
+        from_psctrl.bring_settings(CONFIG_PATH)
         port = 8741
         try:
             port = load_config_file(CONFIG_PATH)[2]
         except (OSError, ValueError, TypeError):
-            pass  # psctrld reports what is wrong with the file
+            pass  # the daemon reports what is wrong with the file
         url = f"http://127.0.0.1:{port}"
         daemon = OwnedDaemon(port, simulate=args.simulate)
         daemon.start()
 
     app.setWindowIcon(app_icon())
-    win = PsctrlWindow(url, daemon)
+    win = ControllerWindow(url, daemon)
     # Do not hold up logging out
     app.commitDataRequest.connect(lambda _session: setattr(win, "_quitting", True))
     instance.listen(win.show_window)

@@ -50,10 +50,10 @@ trap 'kill -- "-${daemon}" "-$!" 2>/dev/null || true' EXIT
 for _ in $(seq 60); do curl -fs http://127.0.0.1:8741/api/status >/dev/null && break; sleep 0.5; done
 xvfb-run -a "${APP}" gui --simulate &
 app=$!
-for _ in $(seq 60); do pgrep -f 'psctrl daemon .*--stop-with-stdin' >/dev/null && break; sleep 0.5; done
+for _ in $(seq 60); do pgrep -f 'dummycontroller daemon .*--stop-with-stdin' >/dev/null && break; sleep 0.5; done
 sleep 2
 curl -fs http://127.0.0.1:8741/api/status | grep -q '"simulate": true'
-pkill -KILL -f 'psctrl gui --simulate'  # even if it crashes
+pkill -KILL -f 'dummycontroller gui --simulate'  # even if it crashes
 sleep 3
 ! curl -fs http://127.0.0.1:8741/api/status || { echo "The daemon outlived the app" >&2; exit 1; }
 wait "${app}" || true

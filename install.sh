@@ -15,35 +15,35 @@ else
   echo "Note: pacman not found. Ensure Python 3.11+, PyQt6, and BlueZ (bluez-utils) are installed."
 fi
 
-echo "==> Installing psctrl application files to /opt/psctrl..."
-sudo rm -rf /opt/psctrl
-sudo mkdir -p /opt/psctrl
-sudo cp -r "${SCRIPT_DIR}/psctrl" /opt/psctrl/
-sudo cp -r "${SCRIPT_DIR}/config" /opt/psctrl/
-sudo chmod -R a+rX /opt/psctrl
+echo "==> Installing DummyController application files to /opt/dummycontroller..."
+sudo rm -rf /opt/dummycontroller
+sudo mkdir -p /opt/dummycontroller
+sudo cp -r "${SCRIPT_DIR}/dummycontroller" /opt/dummycontroller/
+sudo cp -r "${SCRIPT_DIR}/config" /opt/dummycontroller/
+sudo chmod -R a+rX /opt/dummycontroller
 
 echo "==> Creating launchers in /usr/local/bin..."
-for cmd in "psctrl:psctrl.cli" "psctrld:psctrl.daemon" "psctrl-gui:psctrl.gui"; do
+for cmd in "dummycontroller:dummycontroller.cli" "dummycontrollerd:dummycontroller.daemon" "dummycontroller-gui:dummycontroller.gui"; do
   bin_name="${cmd%%:*}"
   mod_name="${cmd#*:}"
   sudo tee "/usr/local/bin/${bin_name}" >/dev/null <<EOF
 #!/usr/bin/env bash
-PYTHONPATH=/opt/psctrl exec /usr/bin/python3 -m ${mod_name} "\$@"
+PYTHONPATH=/opt/dummycontroller exec /usr/bin/python3 -m ${mod_name} "\$@"
 EOF
   sudo chmod 755 "/usr/local/bin/${bin_name}"
 done
 
 echo "==> Loading uhid/uinput kernel modules and persisting across reboots..."
 sudo modprobe -a uhid uinput || true
-echo -e "uhid\nuinput" | sudo tee /etc/modules-load.d/psctrl.conf >/dev/null
+echo -e "uhid\nuinput" | sudo tee /etc/modules-load.d/dummycontroller.conf >/dev/null
 
 echo "==> Installing the helper that hides the real controller from Steam..."
-sudo install -Dm755 -o root -g root "${SCRIPT_DIR}/config/psctrl-hide" /usr/local/lib/psctrl/psctrl-hide
-sudo cp "${SCRIPT_DIR}/config/psctrl-hide.socket" "${SCRIPT_DIR}/config/psctrl-hide.service" /etc/systemd/system/
+sudo install -Dm755 -o root -g root "${SCRIPT_DIR}/config/dummycontroller-hide" /usr/local/lib/dummycontroller/dummycontroller-hide
+sudo cp "${SCRIPT_DIR}/config/dummycontroller-hide.socket" "${SCRIPT_DIR}/config/dummycontroller-hide.service" /etc/systemd/system/
 
 echo "==> Installing udev rules..."
-sudo cp "${SCRIPT_DIR}/config/71-psctrl.rules" "${SCRIPT_DIR}/config/72-psctrl-hide.rules" /etc/udev/rules.d/
-sudo rm -f /etc/udev/rules.d/99-psctrl.rules  # its old name
+sudo cp "${SCRIPT_DIR}/config/71-dummycontroller.rules" "${SCRIPT_DIR}/config/72-dummycontroller-hide.rules" /etc/udev/rules.d/
+sudo sh "${SCRIPT_DIR}/packaging/remove-psctrl.sh"
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 
@@ -51,18 +51,20 @@ echo "==> Adding ${USER} to the 'input' group..."
 sudo usermod -aG input "${USER}"
 
 echo "==> Installing user config and app drawer launcher..."
-mkdir -p "${HOME}/.config/psctrl" "${HOME}/.local/share/applications"
+mkdir -p "${HOME}/.config/dummycontroller" "${HOME}/.local/share/applications"
 
-if [[ ! -f "${HOME}/.config/psctrl/config.toml" ]]; then
-  cp "${SCRIPT_DIR}/config/default_config.toml" "${HOME}/.config/psctrl/config.toml"
+if [[ ! -f "${HOME}/.config/dummycontroller/config.toml" ]]; then
+  old="${HOME}/.config/psctrl/config.toml"  # up to 0.7 this app was called psctrl
+  if [[ -f "${old}" ]]; then cp "${old}" "${HOME}/.config/dummycontroller/config.toml"
+  else cp "${SCRIPT_DIR}/config/default_config.toml" "${HOME}/.config/dummycontroller/config.toml"; fi
 fi
 
-cat > "${HOME}/.local/share/applications/psctrl-gui.desktop" <<EOF
+cat > "${HOME}/.local/share/applications/dummycontroller-gui.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=psctrl Controller Monitor
+Name=DummyController
 Comment=Monitor controller battery/TX rate and toggle Sony/Xbox relay features
-Exec=/usr/local/bin/psctrl-gui
+Exec=/usr/local/bin/dummycontroller-gui
 Icon=input-gaming
 Terminal=false
 Categories=Game;Utility;Settings;
@@ -73,15 +75,15 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 sudo systemctl daemon-reload
-sudo systemctl enable psctrl-hide.socket
-sudo systemctl stop psctrl-hide.service 2>/dev/null || true  # an update's old helper
-sudo systemctl restart psctrl-hide.socket
+sudo systemctl enable dummycontroller-hide.socket
+sudo systemctl stop dummycontroller-hide.service 2>/dev/null || true  # an update's old helper
+sudo systemctl restart dummycontroller-hide.socket
 
-# Up to 0.2.0 psctrl ran as a service; now the app starts and stops it
+# psctrl, as it was called, and the service it was up to 0.2.0
 systemctl --user disable --now psctrl.service 2>/dev/null || true
-rm -f "${HOME}/.config/systemd/user/psctrl.service"
+rm -f "${HOME}/.config/systemd/user/psctrl.service" "${HOME}/.local/share/applications/psctrl-gui.desktop"
 systemctl --user daemon-reload || true
 
 echo ""
-echo "Done! Open 'psctrl Controller Monitor' from your app drawer (Games/Utilities)."
-echo "The controller goes through psctrl while it is open or in the tray."
+echo "Done! Open 'DummyController' from your app drawer (Games/Utilities)."
+echo "The controller goes through DummyController while it is open or in the tray."

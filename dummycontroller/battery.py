@@ -1,4 +1,4 @@
-"""SQLite-backed battery history tracker and drain-rate estimator for psctrl."""
+"""SQLite-backed battery history tracker and drain-rate estimator."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 
-DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "psctrl" / "battery.db"
+DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "dummycontroller" / "battery.db"
 
 # A longer pause between samples means the controller was off, not draining
 MAX_SAMPLE_GAP_SECONDS = 600.0

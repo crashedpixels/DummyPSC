@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=psctrl Controller Monitor
+Name=DummyController
 Comment=Monitor controller battery/TX rate and toggle Sony/Xbox relay features
-Exec=psctrl-gui
+Exec=dummycontroller-gui
 Icon=input-gaming
 Terminal=false
 Categories=Game;Utility;Settings;

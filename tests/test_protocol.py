@@ -1,10 +1,10 @@
-"""Unit tests for psctrl protocol parsing, CRC32 checksums, and power policy."""
+"""Unit tests for dummycontroller protocol parsing, CRC32 checksums, and power policy."""
 
 import unittest
 
-from psctrl import protocol
-from psctrl.power import PowerConfig, PowerPolicy
-from psctrl.protocol import (
+from dummycontroller import protocol
+from dummycontroller.power import PowerConfig, PowerPolicy
+from dummycontroller.protocol import (
     ControllerModel,
     SONY_VID,
     UnifiedState,
