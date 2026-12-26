@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dummycontroller"
-version = "0.8.1"
+version = "0.8.2"
 description = "Linux PlayStation, Xbox and Switch Pro controller power manager, telemetry monitor, native uhid / Xbox 360 relay, and desktop GUI"
 requires-python = ">=3.11"
 readme = "README.md"
