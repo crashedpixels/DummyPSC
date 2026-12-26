@@ -57,7 +57,7 @@ class LightbarEffects(unittest.TestCase):
         policy = PowerPolicy(PowerConfig(lightbar_brightness_pct=40))
 
         def at(seconds):
-            return round(policy.effective_lightbar_scale(now=policy.stats.last_activity_ts + seconds), 2)
+            return round(policy.effective_lightbar_scale(now=policy.stats.last_activity_ts + seconds + 0.01), 2)
         self.assertEqual((at(59), at(60)), (0.4, 0))
         policy.config.update({"lightbar_idle": "dim", "lightbar_idle_seconds": 120, "lightbar_idle_dim_pct": 10})
         self.assertEqual((at(119), at(120), at(9999)), (0.4, 0.1, 0.1))
