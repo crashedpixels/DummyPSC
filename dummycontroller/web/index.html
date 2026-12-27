@@ -34,7 +34,7 @@
     .two { display: grid; grid-template-columns: 2fr 3fr; gap: 14px; }
     .level { display: flex; align-items: baseline; gap: 10px; }
     #picture { position: relative; max-width: 300px; margin: 4px auto 10px; } #picture img { display: block; width: 100%; }
-    #light { position: absolute; inset: 0; -webkit-mask: url(/controller_light.png) center/100% 100%; mask: url(/controller_light.png) center/100% 100%; }
+    #light { position: absolute; inset: 0; -webkit-mask: center/100% 100%; mask: center/100% 100%; }
     .counts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; } .counts b { font-size: 16px; font-weight: 600; }
     .control-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 9px 0; min-height: 46px; }
     .control-row .inputs { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
@@ -213,6 +213,12 @@
       const c = d.controller, can = d.capabilities || [];
       document.getElementById('menu-title').textContent = c ? c.short_name : 'No Controller Connected';
       const light = document.getElementById('light');
+      const picture = c ? c.picture : 'controller', image = document.querySelector('#picture img');
+      if (image.dataset.name !== picture) {
+        image.dataset.name = picture;
+        image.src = `/${picture}.png`;
+        light.style.webkitMaskImage = light.style.maskImage = `url(/${picture}_light.png)`;
+      }
       light.style.background = (can.includes('lightbar') && d.telemetry.lightbar_color) || 'none';
       document.getElementById('disconnect').hidden = !c || c.bus !== 'bluetooth';
       for (const [holder, list] of rows) {
@@ -244,7 +250,7 @@
         ? `${c.name} · ${c.vid}:${c.pid} · ${c.uniq || 'no MAC'} (${c.bus})`
         : 'Connect one and its settings show up here.';
 
-      document.getElementById('bat-val').textContent = t.battery_pct !== null ? `${t.battery_pct}%` : '—';
+      document.getElementById('bat-val').textContent = c && t.battery_pct !== null ? `${t.battery_pct}%` : '—';
       timeLeft = d.battery_tracking.estimated_minutes_left;
       document.getElementById('bat-sub').textContent = !c ? '' : (t.charging ? 'Charging' : timeLeft !== null ? `About ${Math.floor(timeLeft / 60)}h ${timeLeft % 60}m left` : 'On battery')
         + (t.voltage_mv ? ` · ${(t.voltage_mv / 1000).toFixed(2)} V` : '');

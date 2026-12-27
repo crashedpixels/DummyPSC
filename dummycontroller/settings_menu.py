@@ -17,6 +17,17 @@ NAMES = {
     ControllerModel.XBOX: "Xbox Controller",
     ControllerModel.SWITCH_PRO: "Switch Pro Controller",
 }
+# Its picture in web/, and with _light at the end the mask for its light. The others get the plain drawing
+PICTURES = {
+    ControllerModel.DS4_V1: "ps4",
+    ControllerModel.DS4_V2: "ps4",
+    ControllerModel.DS4_DONGLE: "ps4",
+    ControllerModel.DUALSENSE: "ps5",
+    ControllerModel.DUALSENSE_EDGE: "ps5",
+    ControllerModel.XBOX: "xbox",
+    ControllerModel.SWITCH_PRO: "switch",
+}
+PLAIN_PICTURE = "controller"
 _PADS = (ControllerModel.XBOX, ControllerModel.SWITCH_PRO)
 
 

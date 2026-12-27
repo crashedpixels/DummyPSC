@@ -171,24 +171,29 @@ class ControllerPicture(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self._picture, self._mask = QPixmap(str(WEB / "controller.png")), QPixmap(str(WEB / "controller_light.png"))
-        self._light: str | None = None
+        self._name, self._light = "", None
+        self.show_controller(settings_menu.PLAIN_PICTURE, None)
         self.setObjectName("Controls")
         self.setMinimumSize(250, 170)
 
-    def show_light(self, color: str | None) -> None:
-        if color != self._light:
-            self._light = color
-            self.update()
+    def show_controller(self, name: str, light: str | None) -> None:
+        if (name, light) == (self._name, self._light):
+            return
+        if name != self._name:
+            self._picture, self._mask = QPixmap(str(WEB / f"{name}.png")), QPixmap(str(WEB / f"{name}_light.png"))
+        self._name, self._light = name, light
+        self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         size = self._picture.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
         box = QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2, size.width(), size.height())
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawPixmap(box, self._picture, QRectF(self._picture.rect()))
-        if self._light:
-            light = QPixmap(self._mask)
+        sharp = size * self.devicePixelRatioF()  # scaled here: the painter's own scaling leaves jagged edges
+        smooth = (Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        p.drawPixmap(box, self._picture.scaled(sharp, *smooth), QRectF(0, 0, sharp.width(), sharp.height()))
+        if self._light and not self._mask.isNull():
+            light = self._mask.scaled(sharp, *smooth)
             tint = QPainter(light)
             tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
             tint.fillRect(light.rect(), QColor(self._light))
@@ -928,7 +933,10 @@ class ControllerWindow(QMainWindow):
         if "capabilities" not in d:  # an older daemon
             can = [row.setting.needs for _, rows in self.rows for row in rows]
         self.lbl_model.setText(c.get("short_name", c["name"]) if c else "No Controller Connected")
-        self.picture.show_light(d["telemetry"].get("lightbar_color") if can and "lightbar" in can else None)
+        self.picture.show_controller(
+            c.get("picture", settings_menu.PLAIN_PICTURE) if c else settings_menu.PLAIN_PICTURE,
+            d["telemetry"].get("lightbar_color") if can and "lightbar" in can else None,
+        )
         self.btn_disc.setVisible(bool(c) and c["bus"] == "bluetooth")
         rgb = (d.get("rgb") or {}).get("message", "") if can and "lightbar" in can else ""
         self.lbl_rgb.setText(rgb)
@@ -982,9 +990,9 @@ class ControllerWindow(QMainWindow):
                 f"({d.get('version', 'older')}, this app is {__version__})."
             )
         self._show_battery_in_tray(t if c else {"battery_pct": None})
-        self.val_bat.setText(f"{t['battery_pct']}%" if t["battery_pct"] is not None else "—")
+        self.val_bat.setText(f"{t['battery_pct']}%" if c and t["battery_pct"] is not None else "—")
         volts = f" · {t['voltage_mv'] / 1000:.2f} V" if t.get("voltage_mv") else ""
-        self.sub_bat.setText(("Charging" if t["charging"] else "On battery") + volts)
+        self.sub_bat.setText((("Charging" if t["charging"] else "On battery") + volts) if c else "")
         self.val_hz.setText(f"{t['input_hz']} / {t['output_hz']} per second")
         saved = t["output_packets_deduped"] + t["output_packets_throttled"]
         self.val_saved.setText(f"{saved:,} not sent")
@@ -1012,7 +1020,7 @@ class ControllerWindow(QMainWindow):
             self.lbl_bat_track.setText(f"Drain: {drain} · Est: {eta} · Drop: {s['session_drop_pct']}% · {s['samples']} pts{power}")
             self.bat_chart.set_history(b["history"])
             self.small_chart.set_history(b["history"])
-            if s["estimated_minutes_left"] is not None and not d["telemetry"]["charging"]:
+            if c and s["estimated_minutes_left"] is not None and not t["charging"]:
                 self.sub_bat.setText(f"About {eta}{volts}")
         except urllib.error.URLError as exc:
             self.lbl_bat_track.setText(f"Battery API unavailable ({exc.reason})")

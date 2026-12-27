@@ -60,6 +60,7 @@ COMBO_WAIT_SECONDS = 25.0
 NOT_SAVED = {"output_mode"}
 
 WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
+PICTURE_PATHS = {f"/{file.name}" for file in WEB_INDEX_PATH.parent.glob("*.png")}
 
 
 @dataclass
@@ -276,6 +277,7 @@ class RelayDaemon:
                     "name": self.active_ctrl.name,
                     "model": self.active_ctrl.model.value,
                     "short_name": settings_menu.NAMES.get(self.active_ctrl.model, self.active_ctrl.name),
+                    "picture": settings_menu.PICTURES.get(self.active_ctrl.model, settings_menu.PLAIN_PICTURE),
                     "vid": f"{self.active_ctrl.vid:04X}",
                     "pid": f"{self.active_ctrl.pid:04X}",
                     "uniq": self.active_ctrl.uniq,
@@ -997,7 +999,7 @@ def make_http_handler(daemon: RelayDaemon):
                 self.end_headers()
                 self.wfile.write(html)
                 return
-            if self.path in ("/controller.png", "/controller_light.png"):
+            if self.path in PICTURE_PATHS:
                 picture = WEB_INDEX_PATH.with_name(self.path[1:]).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")

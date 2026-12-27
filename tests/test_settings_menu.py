@@ -1,3 +1,4 @@
+from pathlib import Path
 import unittest
 
 from dummycontroller import settings_menu as menu
@@ -48,6 +49,14 @@ class TestSettingsMenu(unittest.TestCase):
         self.assertNotIn("lightbar_idle_seconds", shown(M.DUALSENSE, lightbar_idle="keep"))
         self.assertNotIn("lightbar_idle_off_seconds", shown(M.DUALSENSE))
         self.assertIn("lightbar_idle_off_seconds", shown(M.DUALSENSE, lightbar_idle="dim"))
+
+    def test_every_picture_is_there(self):
+        web = Path(menu.__file__).parent / "web"
+        for model in M:
+            picture = menu.PICTURES.get(model, menu.PLAIN_PICTURE)
+            self.assertTrue((web / f"{picture}.png").exists(), model)
+            if "lightbar" in menu.capabilities(model, True, True):
+                self.assertTrue((web / f"{picture}_light.png").exists(), model)
 
     def test_values_in_words(self):
         by_key = {s.key: s for s in ALL}
