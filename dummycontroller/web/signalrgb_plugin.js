@@ -6,7 +6,7 @@ import udp from "@SignalRGB/udp";
 const HOST = "127.0.0.1", PORT = __PORT__;
 
 export function Name() { return "DummyController"; }
-export function Version() { return "1.0.0"; }
+export function Version() { return "1.1.0"; }
 export function Type() { return "network"; }
 export function Publisher() { return "crashedpixels"; }
 export function Size() { return [1, 1]; }
