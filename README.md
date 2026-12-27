@@ -1,4 +1,4 @@
-# DummyController — Controller Power Manager, Relay & GUI for CachyOS / Arch Linux
+# DummyController — Controller Power Manager, Relay & GUI for SteamOS, CachyOS and other Linux
 
 DummyController (this repository is DummyPSC, and up to 0.7 the app was called psctrl) sits between your controller and Linux/Steam. It works with PlayStation controllers (DualShock 3, DualShock 4, DualSense, DualSense Edge), Xbox controllers and the Switch Pro controller ([what differs](#xbox-and-switch-pro-controllers)). It monitors live battery and Bluetooth report traffic, enforces power-saving toggles, and presents the controller as either:
 
@@ -23,6 +23,11 @@ something has to be updated. `./DummyController-*.AppImage setup` does the same 
 With the AppImage, use `~/.local/bin/DummyController.AppImage cli` where this page says `dummycontroller`, and
 `~/.local/bin/DummyController.AppImage daemon` for `dummycontrollerd`. It needs x86-64 Linux with glibc 2.35 or newer. If it
 reports a FUSE error, add `--appimage-extract-and-run` as the first option.
+
+### On a Steam Deck (SteamOS)
+
+Set it up in Desktop Mode. A Steam Deck has no password at first, and setup needs one: open Konsole, type `passwd` and choose one.
+Setup lists its files in `/etc/atomic-update.conf.d`, so SteamOS updates keep them. If **Set Up** shows up again after an update anyway, click it.
 
 ### Coming from psctrl
 
@@ -191,7 +196,7 @@ To stop voltage requests: `dummycontroller set read_battery_voltage off`.
 - `dummycontroller/gui.py` — Native PyQt6 desktop GUI (`dummycontroller-gui`) with an overview, a page per group of settings, battery tracking, and the event log.
 - `dummycontroller/web/*.png` — The controllers' pictures in both, by the names in `settings_menu.PICTURES`; `controller.png` is for the rest. The ones that end in `_light` are the light in white, which gets the light bar's color. Same size, transparent background.
 - `dummycontroller/web/index.html` — Lightweight browser monitor served by `dummycontrollerd`.
-- `dummycontroller/combos.py` — Button combinations for other apps (`GET /api/combos`).
+- `dummycontroller/combos.py` — Button combinations for other apps. `GET /api/events` reports them and every change of status or settings.
 - `dummycontroller/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).
 - `dummycontroller/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
 - `dummycontroller/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.

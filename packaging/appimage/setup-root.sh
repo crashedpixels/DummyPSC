@@ -25,6 +25,17 @@ install -Dm755 dummycontroller-hide /usr/local/lib/dummycontroller/dummycontroll
 chmod 755 /usr/local/lib/dummycontroller
 install -Dm644 dummycontroller-hide.socket /etc/systemd/system/dummycontroller-hide.socket
 install -Dm644 dummycontroller-hide.service /etc/systemd/system/dummycontroller-hide.service
+if [ -d /etc/atomic-update.conf.d ]; then  # SteamOS: a system update drops everything in /etc that isn't listed here
+  cat > /etc/atomic-update.conf.d/dummycontroller.conf <<'EOF'
+/etc/atomic-update.conf.d/dummycontroller.conf
+/etc/modules-load.d/dummycontroller.conf
+/etc/systemd/system/dummycontroller-hide.service
+/etc/systemd/system/dummycontroller-hide.socket
+/etc/systemd/system/sockets.target.wants/dummycontroller-hide.socket
+/etc/udev/rules.d/71-dummycontroller.rules
+/etc/udev/rules.d/72-dummycontroller-hide.rules
+EOF
+fi
 systemctl daemon-reload
 systemctl enable dummycontroller-hide.socket
 systemctl stop dummycontroller-hide.service 2>/dev/null || true  # an update's old helper

@@ -5,6 +5,7 @@ from __future__ import annotations
 import filecmp
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from .hiding import SOCKET_PATH
@@ -36,6 +37,15 @@ def _same(a: Path, b: Path) -> bool:
 
 def system_ready(share: Path) -> bool:
     return Path(SOCKET_PATH).exists() and all(_same(share / name, path) for name, path in SYSTEM_FILES.items())
+
+
+def has_password() -> bool:
+    """Whether this account has a password. On a Steam Deck it has none until its owner sets one, and then setup can't run."""
+    try:
+        said = subprocess.run(["passwd", "-S"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout.split()
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # can't tell
+    return said[1:2] != ["NP"]
 
 
 def installed_app() -> Path:

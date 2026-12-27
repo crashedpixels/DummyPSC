@@ -442,11 +442,30 @@ class TestHttpApi(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             urllib.request.urlopen(other, timeout=5)
 
-    def test_combos(self):
-        self.daemon.combos.update(UnifiedState(ps=True))
-        self.daemon.combos.update(UnifiedState(ps=True, circle=True))
-        with urllib.request.urlopen(self.base + "/api/combos?after=0") as resp:
-            self.assertEqual(json.load(resp), {"seq": 1, "combos": ["ps+circle"]})
+    def test_events(self):
+        with urllib.request.urlopen(self.base + "/api/events", timeout=8) as resp:
+            def event():
+                while not (line := resp.readline()).startswith(b"data: "):
+                    self.assertTrue(line)
+                return json.loads(line.removeprefix(b"data: "))
+
+            first = event()["status"]
+            self.assertEqual(first["config"]["lightbar_color"], self.daemon.config.lightbar_color)
+            self.assertEqual(set(first["telemetry"]), {"battery_pct", "charging"})
+            self.daemon.policy.stats.input_packets += 5  # not worth telling
+            self.assertEqual(self._post({"lightbar_color": "#ff8800"}), 200)
+            self.assertEqual(event()["status"]["config"]["lightbar_color"], "#ff8800")
+            self.daemon.combos.update(UnifiedState(ps=True))
+            self.daemon.combos.update(UnifiedState(ps=True, circle=True))
+            self.assertEqual(event(), {"combo": "ps+circle"})
+        for host, status in (("evil.example", 403), ("evil.example:8741", 403), ("192.168.1.5:8741", 200), ("localhost:8741", 200)):
+            other = urllib.request.Request(self.base + "/api/events", headers={"Host": host})
+            try:
+                with urllib.request.urlopen(other, timeout=5) as resp:
+                    self.assertEqual(resp.status, status, host)
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code, status, host)
+                exc.close()
 
     def _post(self, body, origin=None):
         req = urllib.request.Request(self.base + "/api/config", data=json.dumps(body).encode(), method="POST")

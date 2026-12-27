@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 import fcntl
 import http.server
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -25,7 +27,7 @@ from .battery import DEFAULT_DB_PATH, BatteryTracker, read_sysfs_battery
 from .combos import ComboWatcher
 from .hiding import ControllerHider, other_holders, reachable_nodes
 from .lightbar import REACT_FADE_SECONDS, STEPS_PER_SECOND, effect_color, push, uses_color
-from .live_input import InputWatcher
+from .live_input import KEEPALIVE_SECONDS, InputWatcher
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
     ControllerModel,
@@ -55,7 +57,7 @@ VOLTAGE_POLL_SECONDS = 60.0
 VOLTAGE_MAX_FAILURES = 3
 HIDE_RETRY_SECONDS = 30.0
 
-COMBO_WAIT_SECONDS = 25.0
+STATUS_CHECK_SECONDS = 0.25  # how soon other apps hear of a change
 # Other apps switch these for a game or a moment, so they last until a restart. The rest is written to the config file
 NOT_SAVED = {"output_mode"}
 
@@ -268,6 +270,30 @@ class RelayDaemon:
             "level": level,
             "message": message,
         })
+
+    def events(self) -> Iterator[dict | None]:
+        """For other apps: {"status": ...} now and after every change, {"combo": ...} when one is pressed. None now and then,
+        to notice listeners that left."""
+        seq, last, said = self.combos.wait(None, 0)["seq"], None, 0.0
+        while True:
+            with self.lock:  # not the packet counters and timers of get_status(): those change all the time
+                ctrl, stats = self.active_ctrl, self.policy.stats
+                now = {
+                    "controller": {"name": ctrl.name, "model": ctrl.model.value} if ctrl else None,
+                    "telemetry": {"battery_pct": stats.battery_pct, "charging": stats.charging},
+                    "config": self.config.to_dict(),
+                    "hide_error": self._hide_error,
+                }
+            if now != last:
+                last, said = now, time.monotonic()
+                yield {"status": now}
+            pressed = self.combos.wait(seq, STATUS_CHECK_SECONDS)  # answers at once when one is pressed
+            seq = pressed["seq"]
+            for combo in pressed["combos"]:
+                yield {"combo": combo}
+            if time.monotonic() - said >= KEEPALIVE_SECONDS:
+                said = time.monotonic()
+                yield None
 
     def get_status(self) -> dict:
         with self.lock:
@@ -977,6 +1003,18 @@ class RelayDaemon:
                         next_disconnect_try = time.monotonic() + 30.0
 
 
+def is_address(host: str) -> bool:
+    """Whether a Host header is this PC or a bare address, not the name of some website."""
+    name = host if host.endswith("]") else host.rsplit(":", 1)[0]
+    if name == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(name.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
 def make_http_handler(daemon: RelayDaemon):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002
@@ -1013,13 +1051,11 @@ def make_http_handler(daemon: RelayDaemon):
             if self.path == "/api/status":
                 self._send_json(200, daemon.get_status())
                 return
-            if self.path.split("?", 1)[0] == "/api/combos":
-                # Answers when a combination is pressed, so there's no delay and no polling
-                after = self.path.partition("after=")[2].split("&", 1)[0]
-                self._send_json(200, daemon.combos.wait(int(after) if after.isdigit() else None, COMBO_WAIT_SECONDS))
+            if self.path == "/api/events":
+                self._stream(daemon.events)
                 return
             if self.path == "/api/input":
-                self._stream_input()
+                self._stream(daemon.live_input.changes)
                 return
             if self.path.startswith("/api/battery"):
                 limit = 120
@@ -1032,17 +1068,17 @@ def make_http_handler(daemon: RelayDaemon):
                 return
             self._send_json(404, {"error": "Not found"})
 
-        def _stream_input(self) -> None:
-            """What's pressed right now, as server-sent events, until the listener leaves."""
-            # A website could point its own name at this PC; it must not get to read what you press
-            if self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+        def _stream(self, source) -> None:
+            """Every change from source, as server-sent events, until the listener leaves."""
+            # A website could point its own name at this PC; it must not get to read what you press. Addresses are fine
+            if not is_address(self.headers.get("Host", "")):
                 self._send_json(403, {"error": "Refused"})
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            changes = daemon.live_input.changes()
+            changes = source()
             try:
                 for change in changes:
                     self.wfile.write(b": \n\n" if change is None else b"data: " + json.dumps(change).encode() + b"\n\n")

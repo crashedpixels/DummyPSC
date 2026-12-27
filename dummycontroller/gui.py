@@ -578,6 +578,11 @@ class ControllerWindow(QMainWindow):
             else "DummyController needs to be set up on this computer, or updated, to hide the real controller from Steam. "
             "Your desktop will ask for your password."
         )
+        if not self._system_ready and not appimage.has_password():
+            self.lbl_setup.setText(
+                "Setting up DummyController needs a password, and this account has none yet, as usual on a Steam Deck. "
+                "Open Konsole, type  passwd  and choose one. Then click Set Up."
+            )
         self.banner.setVisible(needed)
 
     def _run_setup(self) -> None:
