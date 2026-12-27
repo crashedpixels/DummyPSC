@@ -449,7 +449,7 @@ class RelayDaemon:
             if not self.active_ctrl:
                 return {"ok": False, "message": "No controller connected"}
             if strength and self.config.suppress_rumble and not color:
-                return {"ok": False, "message": "Rumble is switched off in DummyPSC"}
+                return {"ok": False, "message": "Rumble is switched off in DummyController"}
             until = time.monotonic() + seconds
             if color:
                 self._flash = (parse_color(color), until)

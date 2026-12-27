@@ -31,7 +31,7 @@
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; min-width: 0; }
     .stat-value { font-size: 26px; font-weight: 700; }
     .stat-sub { font-size: 12px; color: var(--muted); }
-    .two { display: grid; grid-template-columns: 2fr 3fr; gap: 14px; }
+    .two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; }
     .level { display: flex; align-items: baseline; gap: 10px; }
     #picture { position: relative; max-width: 300px; margin: 4px auto 10px; } #picture img { display: block; width: 100%; }
     #light { position: absolute; inset: 0; -webkit-mask: center/100% 100%; mask: center/100% 100%; }
@@ -54,7 +54,7 @@
     .chart { display: block; width: 100%; margin-top: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
     .logs { font: 12px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
     .log-entry { padding: 4px 0; } .log-ts { color: var(--muted); margin-right: 8px; } .log-warn { color: #f0c08d; } .log-error { color: #f39aa3; }
-    @media (max-width: 760px) {
+    @media (max-width: 860px) {
       body { display: block; } main { padding: 16px; } .two { grid-template-columns: 1fr; }
       aside { position: static; width: auto; height: auto; padding: 10px; border: 0; border-bottom: 1px solid var(--border); } .brand { margin-bottom: 8px; }
       #nav { display: flex; overflow-x: auto; } #nav button { white-space: nowrap; border-left: 0; border-bottom: 3px solid transparent; border-radius: 0; } #nav button.on { border-bottom-color: var(--accent); } .badge { margin-top: 8px; }
@@ -263,9 +263,7 @@
       showMenu(d);
 
       const logsEl = document.getElementById('logs');
-      logsEl.innerHTML = d.logs.map(l =>
-        `<div class="log-entry log-${l.level}"><span class="log-ts">${l.ts}</span>${l.message}</div>`
-      ).join('');
+      logsEl.replaceChildren(...d.logs.map(l => make('div', { className: `log-entry log-${l.level}` }, make('span', { className: 'log-ts', textContent: l.ts }), l.message)));
     }
     async function clearBattery() {
       await fetch('/api/battery/clear', { method: 'POST' });
