@@ -5,213 +5,54 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
-import fcntl
+from dataclasses import replace
 import http.server
-import ipaddress
-import json
 import os
 from pathlib import Path
 import random
-import re
 import select
 import signal
 import struct
 import sys
 import threading
 import time
-import tomllib
 
-from . import __version__, from_psctrl, gamepads, settings_menu
+from . import __version__, from_psctrl, gamepads, settings_menu, simulation
 from .battery import DEFAULT_DB_PATH, BatteryTracker, read_sysfs_battery
 from .combos import ComboWatcher
-from .hiding import ControllerHider, other_holders, reachable_nodes
-from .lightbar import REACT_FADE_SECONDS, STEPS_PER_SECOND, effect_color, push, uses_color
+from .config_file import load_config_file, save_settings
+from .controllers import PhysicalController, discover_controllers, get_feature, read_battery_voltage, set_feature
+from .effects import Effects
+from .hide_watch import HideWatch
+from .hiding import ControllerHider
 from .live_input import KEEPALIVE_SECONDS, InputWatcher
 from .power import PowerConfig, PowerPolicy, disconnect_bluetooth_device
 from .protocol import (
     ControllerModel,
     SONY_VID,
-    TEST_RESULT_REPORT,
     UnifiedState,
-    build_battery_voltage_request,
-    build_lightbar_report,
-    build_rumble_report,
-    has_lightbar,
-    identify_sony_model,
     mask_input_imu,
     output_report_color,
-    parse_battery_voltage_reply,
     parse_color,
     parse_input_report,
     rewrite_mac_report,
-    scale_color,
     supports_battery_voltage,
     transform_output_report,
     virtual_uniq,
 )
 from .rgb_sources import RgbFollower
 from .virtual_devices import BUS_BLUETOOTH, UhidDevice, XboxUinputDevice
+from .web_api import make_http_handler
 
 VOLTAGE_POLL_SECONDS = 60.0
 VOLTAGE_MAX_FAILURES = 3
-HIDE_RETRY_SECONDS = 30.0
 
 STATUS_CHECK_SECONDS = 0.25  # how soon other apps hear of a change
 # Other apps switch these for a game or a moment, so they last until a restart. The rest is written to the config file
 NOT_SAVED = {"output_mode"}
 
-WEB_INDEX_PATH = Path(__file__).parent / "web" / "index.html"
-PICTURE_PATHS = {f"/{file.name}" for file in WEB_INDEX_PATH.parent.glob("*.png")}
 
-
-@dataclass
-class PhysicalController:
-    hidraw_path: str  # or /dev/input/event* for the ones in gamepads.py
-    name: str
-    vid: int
-    pid: int
-    model: ControllerModel
-    uniq: str
-    bus: int
-    report_descriptor: bytes
-
-
-def discover_sony_controllers() -> list[PhysicalController]:
-    """Scan /sys/class/hidraw/ for connected Sony PlayStation controllers."""
-    found: list[PhysicalController] = []
-    sys_hidraw = Path("/sys/class/hidraw")
-    if not sys_hidraw.exists():
-        return found
-
-    for entry in sorted(sys_hidraw.iterdir()):
-        uevent_path = entry / "device" / "uevent"
-        if not uevent_path.exists():
-            continue
-        try:
-            text = uevent_path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-
-        hid_id = ""
-        hid_uniq = ""
-        hid_phys = ""
-        for line in text.splitlines():
-            if line.startswith("HID_ID="):
-                hid_id = line.split("=", 1)[1].strip()
-            elif line.startswith("HID_UNIQ="):
-                hid_uniq = line.split("=", 1)[1].strip()
-            elif line.startswith("HID_PHYS="):
-                hid_phys = line.split("=", 1)[1].strip()
-
-        if hid_phys in ("dummycontroller/uhid", "psctrl/uhid"):  # ours; psctrl: its name up to 0.7
-            continue
-
-        parts = hid_id.split(":")
-        if len(parts) != 3:
-            continue
-        try:
-            bus = int(parts[0], 16)
-            vid = int(parts[1], 16)
-            pid = int(parts[2], 16)
-        except ValueError:
-            continue
-
-        info = identify_sony_model(vid, pid)
-        if not info:
-            continue
-        model, canonical_name = info
-        dev_path = f"/dev/{entry.name}"
-
-        try:  # from sysfs, because the device node may be hidden from us too
-            rdesc = (entry / "device" / "report_descriptor").read_bytes()
-        except OSError:
-            continue
-
-        found.append(
-            PhysicalController(
-                hidraw_path=dev_path,
-                name=canonical_name,
-                vid=vid,
-                pid=pid,
-                model=model,
-                uniq=hid_uniq,
-                bus=bus or BUS_BLUETOOTH,
-                report_descriptor=rdesc,
-            )
-        )
-    return found
-
-
-def discover_controllers() -> list[PhysicalController]:
-    """PlayStation controllers first: they can do the most."""
-    others = [PhysicalController(p["path"], p["name"], p["vid"], p["pid"], p["model"], p["uniq"], p["bus"], b"") for p in gamepads.discover()]
-    return discover_sony_controllers() + others
-
-
-def _get_feature(fd: int, report_id: int) -> bytes:
-    buf = bytearray(256)
-    buf[0] = report_id
-    # HIDIOCGFEATURE(256) = _IOWR('H', 0x07, 256)
-    n = fcntl.ioctl(fd, 0xC1004807, buf)
-    return bytes(buf[: n if isinstance(n, int) and n > 0 else len(buf)])
-
-
-def _set_feature(fd: int, report: bytes) -> None:
-    # HIDIOCSFEATURE(len) = _IOWR('H', 0x06, len)
-    fcntl.ioctl(fd, (3 << 30) | (len(report) << 16) | (ord("H") << 8) | 0x06, bytearray(report))
-
-
-def read_battery_voltage(fd: int, bluetooth: bool) -> int | None:
-    """Ask a DualSense for its battery voltage in mV. Blocks; None if it does not answer."""
-    try:
-        _set_feature(fd, build_battery_voltage_request(bluetooth))
-        for _ in range(5):
-            millivolts = parse_battery_voltage_reply(_get_feature(fd, TEST_RESULT_REPORT))
-            if millivolts is not None:
-                return millivolts
-            time.sleep(0.01)
-    except OSError:
-        pass
-    return None
-
-
-def load_config_file(path: Path | None) -> tuple[PowerConfig, str, int]:
-    cfg = PowerConfig()
-    host = "127.0.0.1"
-    port = 8741
-    if not path or not path.exists():
-        return cfg, host, port
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    srv = raw.get("server", {})
-    host = str(srv.get("host", host))
-    port = int(srv.get("port", port))
-    merged = {}
-    merged.update(raw.get("relay", {}))
-    merged.update(raw.get("power", {}))
-    cfg.update(merged)
-    return cfg, host, port
-
-
-def save_settings(path: Path, values: dict[str, str | bool | int | float]) -> None:
-    """Set keys of the TOML config in place, keeping the user's comments and order."""
-    path = path.resolve()
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for key, value in values.items():
-        line = f"{key} = {json.dumps(value)}"
-        text, found = re.subn(rf"(?m)^[ \t]*{key}[ \t]*=.*$", line, text, count=1)
-        if not found:
-            text, found = re.subn(r"(?m)^\[power\][ \t]*(#.*)?$", lambda m: f"{m[0]}\n{line}", text, count=1)
-        if not found:
-            text = f"{text.rstrip()}\n\n[power]\n{line}\n"
-    tomllib.loads(text)
-    tmp = path.with_name(path.name + ".new")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
-
-
-class RelayDaemon:
+class RelayDaemon(Effects, HideWatch):
     """Manages active controller relay, power policy, simulation mode, and telemetry logs."""
 
     def __init__(self, config: PowerConfig, *, simulate: bool = False, config_path: Path | None = None) -> None:
@@ -458,94 +299,6 @@ class RelayDaemon:
                 self._teardown_hardware_locked()
         return {"ok": ok, "message": msg}
 
-    def play_effect(self, body: dict) -> dict:
-        """Rumble and/or flash the lightbar for a moment. Nothing is saved, and it stops by itself."""
-        seconds = float(body.get("seconds", 1))
-        if not 0 < seconds <= 10:
-            raise ValueError("seconds must be above 0 and at most 10")
-        strength = float(body.get("rumble") or 0)
-        if not 0 <= strength <= 100:
-            raise ValueError("rumble must be 0 to 100")
-        color = body.get("flash") or ""
-        if not isinstance(color, str) or (color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
-            raise ValueError("flash must be a color such as #ff0000")
-        if not strength and not color:
-            raise ValueError("Nothing to do: give rumble, flash or both")
-        with self.lock:
-            if not self.active_ctrl:
-                return {"ok": False, "message": "No controller connected"}
-            if strength and self.config.suppress_rumble and not color:
-                return {"ok": False, "message": "Rumble is switched off in DummyController"}
-            until = time.monotonic() + seconds
-            if color:
-                self._flash = (parse_color(color), until)
-            if strength and not self.config.suppress_rumble:
-                self._rumble = (round(strength * 2.55), until)
-            if self.simulate:
-                self.log("info", f"[SIM] Effect: rumble {strength:g}%, flash {color or 'none'}, {seconds:g} s")
-        return {"ok": True, "message": "Playing on the controller"}
-
-    def _flash_color_locked(self) -> tuple[int, int, int] | None:
-        """The color a flash wants right now: on and off twice a second. None when there's no flash."""
-        if not self._flash:
-            return None
-        color, until = self._flash
-        left = until - time.monotonic()
-        if left <= 0:
-            self._flash = None
-            return None
-        # Not dimmed when idle: that's when you'd be reading chat
-        return scale_color(color, self.config.lightbar_brightness_pct / 100) if int(left * 4) % 2 == 0 else (0, 0, 0)
-
-    def _effect_color_locked(self) -> tuple[int, int, int] | None:
-        """The color of OpenRGB, SignalRGB or the chosen effect right now, at full brightness. None when there's none of that."""
-        cfg = self.config
-        self.rgb.follow(cfg.lightbar_source if self.active_ctrl and has_lightbar(self.active_ctrl.model) else "own", cfg.openrgb_device)
-        followed = self.rgb.color()
-        # Those and Rainbow and the like hide the color setting. So when another app sets a color (DummyLauncher for a game,
-        # a DummyDeck pad), that one shows, and the effect is back once the app puts the color back.
-        if followed is None and cfg.lightbar_effect == "none":
-            return None
-        if (followed or not uses_color(cfg.lightbar_effect)) and cfg.lightbar_color != self._effect_over:
-            return None
-        now = time.monotonic()
-        level, since = self._pushed
-        level = max(push(self._last_state), level - (now - since) / REACT_FADE_SECONDS, 0.0)
-        self._pushed = (level, now)
-        rate = min(STEPS_PER_SECOND, cfg.output_rate_limit_hz or STEPS_PER_SECOND)
-        step = int(now * rate)
-        if self._effect_step is None or self._effect_step[0] != step:
-            base = parse_color(cfg.lightbar_color) or self._game_color or (0, 0, 255)
-            second = parse_color(cfg.lightbar_second_color) or (0, 0, 0)
-            color = followed or effect_color(cfg.lightbar_effect, step / rate * cfg.lightbar_effect_speed_pct / 100,
-                                             base, second, self.policy.stats.battery_pct, level)
-            self._effect_step = (step, color)
-        return self._effect_step[1]
-
-    def _update_rumble_locked(self) -> None:
-        ctrl = self.active_ctrl
-        if not ctrl or self._phys_fd < 0:
-            return
-        if self._rumble and (self._rumble[1] <= time.monotonic() or self.config.suppress_rumble):
-            self._rumble = None
-        strength = self._rumble[0] if self._rumble else 0
-        if self._xbox and not self.config.suppress_rumble:
-            strength = max(strength, self._xbox.rumble_strength())
-        if strength == self._rumble_sent:
-            return
-        self._rumble_sent = strength
-        if self._pad:
-            self._pad.rumble(strength)
-            return
-        self._lightbar_seq += 1
-        report = build_rumble_report(ctrl.model, ctrl.bus == BUS_BLUETOOTH, strength, self._lightbar_seq)
-        if report:
-            self.policy.forget_last_output()  # the game's next report counts, even if it's the same as before
-            try:
-                os.write(self._phys_fd, report)
-            except OSError:
-                pass
-
     def _switch_output_mode_locked(self, mode: str) -> None:
         self._active_mode = mode
         if self.simulate or not self.active_ctrl:
@@ -617,171 +370,14 @@ class RelayDaemon:
 
     def run_loop(self) -> None:
         if self.simulate:
-            self._run_simulation()
+            simulation.run(self)
         else:
             self._run_hardware()
-
-    def _run_simulation(self) -> None:
-        with self.lock:
-            self.active_ctrl = PhysicalController(
-                hidraw_path="/dev/hidraw-sim",
-                name="Sony Interactive Entertainment DualSense Wireless Controller",
-                vid=SONY_VID,
-                pid=0x0CE6,
-                model=ControllerModel.DUALSENSE,
-                uniq="A4:AE:12:4C:9B:02",
-                bus=BUS_BLUETOOTH,
-                report_descriptor=b"",
-            )
-            self.policy.stats.battery_pct = 74
-            self.policy.stats.charging = False
-            now_wall = time.time()
-            self._voltage_mv = 3820
-            for i in range(16):  # 75 minutes of play, one sample every 5 minutes
-                pct = round(92 - i * 1.2)
-                self.battery.record(
-                    mac="A4:AE:12:4C:9B:02",
-                    model="dualsense",
-                    battery_pct=pct,
-                    charging=False,
-                    output_mode=self._active_mode,
-                    lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
-                    input_hz=20.0,
-                    output_hz=10.0,
-                    voltage_mv=3980 - i * 11,
-                    now=now_wall - (15 - i) * 300.0,
-                    force=True,
-                )
-            self.log("info", "Simulated DualSense attached (MAC A4:AE:12:4C:9B:02)")
-
-        tick = 0
-        while self.running:
-            time.sleep(0.05)  # 20 Hz simulation tick
-            tick += 1
-            with self.lock:
-                # Simulate occasional gentle stick drift vs real input
-                moving = (tick % 80) < 35
-                state = UnifiedState(
-                    lx=0.42 if moving else random.uniform(-0.02, 0.02),
-                    ly=-0.18 if moving else random.uniform(-0.02, 0.02),
-                    cross=moving and (tick % 10 == 0),
-                    battery_pct=max(5, 74 - (tick // 600)),
-                    charging=False,
-                )
-                self.policy.record_input(state)
-                self._last_state = state
-                self.live_input.update(state, "dualsense")
-                self._update_lightbar_locked()
-                if tick % 100 == 0:
-                    self.battery.record(
-                        mac="A4:AE:12:4C:9B:02",
-                        model="dualsense",
-                        battery_pct=state.battery_pct,
-                        charging=state.charging,
-                        output_mode=self._active_mode,
-                        lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
-                        input_hz=self.policy.stats.input_hz,
-                        output_hz=self.policy.stats.output_hz,
-                        voltage_mv=self._voltage_mv,
-                    )
-                # Simulate outbound LED/rumble packets from Steam Input
-                if tick % 2 == 0:
-                    scale = self.policy.effective_lightbar_scale()
-                    dummy_out = f"led:{round(scale * 255)}:rumble:{0 if self.config.suppress_rumble else (tick // 20 % 2)}".encode()
-                    self.policy.should_send_output(dummy_out)
-
-    def _update_hiding(self) -> None:
-        """Connect to or leave the root helper so that it matches the setting."""
-        wanted = self.config.hide_physical_controller
-        active = self._hider.active
-        if wanted and not active and time.monotonic() >= self._next_hide_try:
-            self._next_hide_try = time.monotonic() + HIDE_RETRY_SECONDS
-            with self.lock:
-                self._teardown_hardware_locked()  # the helper re-registers the controller
-            try:
-                self._hider.acquire()
-                active, error = True, None
-                self._next_hide_try = 0.0  # if the helper dies, hide again right away
-            except FileNotFoundError:
-                self._failed_helper = None
-                error = "its helper is not installed"
-            except OSError as exc:
-                self._failed_helper = self._hider.installed_id()
-                error = exc.strerror or str(exc)
-            with self.lock:
-                if active:
-                    self.log("info", "Real controller is hidden from Steam and other programs")
-                elif error != self._hide_error:
-                    self.log("warn", f"Steam can still see the real controller: {error}")
-                self._hide_error = error
-        elif not wanted and (active or self._hide_error):
-            with self.lock:
-                self._teardown_hardware_locked()
-                self._hide_error = None
-                if active:
-                    self.log("info", "Real controller is visible to other programs")
-            self._hider.release()
-            active = False
-        self._hiding = active
 
     def _for_game(self, state: UnifiedState) -> UnifiedState:
         if not self.config.switch_buttons_by_label or not self._pad or self._pad.model != ControllerModel.SWITCH_PRO:
             return state
         return replace(state, cross=state.circle, circle=state.cross, square=state.triangle, triangle=state.square)
-
-    def _start_hide_check(self) -> None:
-        """Looking through every program's open files is slow, so it must not hold up the relay."""
-        ctrl = self.active_ctrl
-        if not ctrl or not self._hiding or self.simulate or (self._hide_checker and self._hide_checker.is_alive()):
-            return
-        self._hide_checker = threading.Thread(target=self._check_hidden, args=(ctrl,), daemon=True)
-        self._hide_checker.start()
-
-    def _check_hidden(self, ctrl: PhysicalController) -> None:
-        """Find out whether hiding really worked, instead of assuming it."""
-        problems = []
-        if nodes := reachable_nodes(ctrl.hidraw_path):
-            problems.append(f"{', '.join(nodes)} can still be opened")
-        if names := other_holders(ctrl.hidraw_path):
-            problems.append(f"{', '.join(names)} still has it open")
-        error = "; ".join(problems) or None
-        with self.lock:
-            if ctrl is not self.active_ctrl or not self._hiding:
-                return  # it was unplugged, or hiding was turned off, while we looked
-            if error and error != self._hide_error:
-                self.log("warn", f"Steam can still see the real controller: {error}")
-            self._hide_error = error
-
-    def _update_lightbar_locked(self) -> None:
-        """Send the lightbar color when it should change without the game asking for it.
-
-        That is a new color, an effect, or the brightness changing (idle, low battery, the setting).
-        """
-        ctrl = self.active_ctrl
-        base = self._effect_color_locked() or parse_color(self.config.lightbar_color) or self._game_color
-        flashing = self._flash is not None
-        flash = self._flash_color_locked()
-        # Others get to see the color itself, however dim the real one is
-        self.live_input.set_lightbar((self._flash[0] if any(flash) else (0, 0, 0)) if flash and self._flash else base)
-        scale = self.policy.effective_lightbar_scale()
-        resting = scale < self.config.lightbar_brightness_pct / 100  # idle, or low on battery
-        if not ctrl or self._phys_fd < 0 or (base is None and not flashing and not resting and self._lightbar_sent is None):
-            return
-        # Nobody says a color (any more): after a flash or an effect, go back to the usual blue
-        color = flash or scale_color(base or (0, 0, 64), scale)
-        now = time.monotonic()
-        due = [t for t in self._lightbar_resend if t <= now]
-        if color == self._lightbar_sent and not due:
-            return
-        self._lightbar_resend = [t for t in self._lightbar_resend if t > now]
-        self._lightbar_sent = color
-        self._lightbar_seq += 1
-        report = build_lightbar_report(ctrl.model, ctrl.bus == BUS_BLUETOOTH, color, self._lightbar_seq)
-        if report:
-            try:
-                os.write(self._phys_fd, report)
-            except OSError:
-                pass
 
     def _run_hardware(self) -> None:
         while self.running:
@@ -806,69 +402,139 @@ class RelayDaemon:
                     raise
         return os.open(ctrl.hidraw_path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
 
+    def _attach(self) -> bool:
+        """Take the first controller there is. Waits a moment when that doesn't work out."""
+        candidates = discover_controllers()
+        if not candidates:
+            time.sleep(1.5)
+            return False
+        ctrl = candidates[0]
+        try:
+            fd = self._open_controller(ctrl)
+            with self.lock:
+                self.active_ctrl = ctrl
+                self._phys_fd = fd
+                if ctrl.model in gamepads.MODELS:
+                    self._pad = gamepads.Gamepad(fd, ctrl.model)
+                    self._last_state = self._pad.state
+                    self.live_input.update(self._last_state, ctrl.model.value)
+                self._last_sysfs_poll = 0.0
+                self.policy.on_attach()
+                self.combos.reset()
+                self._next_hide_check = time.monotonic() + 2.0
+                # The kernel driver sets its own color while it starts up
+                self._lightbar_resend = [time.monotonic() + s for s in (1.0, 3.0)]
+                self._open_virtual_locked(ctrl)
+                self.log("info", f"Attached {ctrl.name} ({ctrl.hidraw_path}, uniq={ctrl.uniq})")
+        except OSError as exc:
+            with self.lock:
+                self.log("error", f"Failed to attach {ctrl.hidraw_path}: {exc}")
+                self._teardown_hardware_locked()
+            time.sleep(2.0)
+            return False
+        return True
+
+    def _wait_for_input(self) -> list[int] | None:
+        """The descriptors with something to read, after a short while at most. None when the controller is gone."""
+        fds = [self._phys_fd]
+        if self._uhid and self._uhid.fd >= 0:
+            fds.append(self._uhid.fd)
+        if self._xbox:
+            fds.append(self._xbox.fd)
+
+        try:
+            # Wake sooner while a throttled output report is waiting
+            if self.policy.has_pending_output():
+                timeout = 0.01
+            elif self._pad or self._rumble_sent or self._flash or self.config.lightbar_effect != "none" or self.config.lightbar_source != "own":
+                timeout = 0.03  # rumbles, flashes and effects have to start and end on time, and the controller may send nothing meanwhile
+            else:
+                timeout = 0.25
+            return select.select(fds, [], [], timeout)[0]
+        except (OSError, ValueError):
+            with self.lock:
+                self._teardown_hardware_locked()
+            return None
+
+    def _answer_game_locked(self) -> None:
+        """What the game or Steam sends to the virtual PlayStation controller: light and rumble, and questions about it."""
+        for ev_kind, payload in self._uhid.read_events():
+            if ev_kind == "output":
+                game_color = output_report_color(self.active_ctrl.model, payload)
+                flash = self._flash_color_locked()
+                transformed = transform_output_report(
+                    self.active_ctrl.model,
+                    payload,
+                    lightbar_scale=1.0 if flash else self.policy.effective_lightbar_scale(),
+                    lightbar_color=flash or self._effect_color_locked() or parse_color(self.config.lightbar_color),
+                    suppress_rumble=self.config.suppress_rumble,
+                    release_adaptive_triggers=self.config.release_adaptive_triggers,
+                    rumble=self._rumble[0] if self._rumble else 0,
+                )
+                if game_color is not None:
+                    self._game_color = game_color
+                    self._lightbar_sent = output_report_color(self.active_ctrl.model, transformed)
+                if self.policy.should_send_output(transformed):
+                    try:
+                        os.write(self._phys_fd, transformed)
+                    except OSError:
+                        pass
+            elif ev_kind == "get_report":
+                req_id, rnum = struct.unpack_from("<IB", payload, 0)
+                try:
+                    report = rewrite_mac_report(self.active_ctrl.model, get_feature(self._phys_fd, rnum), self._random_mac)
+                    self._uhid.reply_get_report(req_id, 0, report)
+                except OSError as exc:
+                    self._uhid.reply_get_report(req_id, exc.errno or 5, b"")
+            elif ev_kind == "set_report":
+                req_id, _rnum, _rtype, rsize = struct.unpack_from("<IBBH", payload, 0)
+                rbytes = payload[8 : 8 + min(rsize, 4096)]
+                try:
+                    set_feature(self._phys_fd, rbytes)
+                    self._uhid.reply_set_report(req_id, 0)
+                except OSError as exc:
+                    self._uhid.reply_set_report(req_id, exc.errno or 5)
+
+    def _maybe_poll_sysfs(self, now_mono: float) -> None:
+        """The battery level from the system, for controllers that don't send it."""
+        # Only fall back to sysfs when input reports carry no battery level: the
+        # two sources round differently and would alternate in the history.
+        ctrl = self.active_ctrl
+        state = self._last_state
+        if ctrl and (state is None or state.battery_pct is None) and (now_mono - self._last_sysfs_poll) >= 10.0:
+            self._last_sysfs_poll = now_mono
+            sys_pct, sys_chg = gamepads.read_battery(ctrl.hidraw_path) if self._pad else read_sysfs_battery(ctrl.uniq)
+            if sys_pct is not None:
+                with self.lock:
+                    self.policy.stats.battery_pct = sys_pct
+                    self.policy.stats.charging = sys_chg
+                    self._record_battery_locked(ctrl, sys_pct, sys_chg)
+
+    def _record_battery_locked(self, ctrl: PhysicalController, pct: int, charging: bool, voltage_mv: int | None = None) -> None:
+        self.battery.record(
+            mac=ctrl.uniq,
+            model=ctrl.model.value,
+            battery_pct=pct,
+            charging=charging,
+            output_mode=self._mode_locked(),
+            lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
+            input_hz=self.policy.stats.input_hz,
+            output_hz=self.policy.stats.output_hz,
+            voltage_mv=voltage_mv,
+        )
+
     def _relay_until_stopped(self) -> None:
         next_disconnect_try = 0.0
         while self.running:
-            # Hiding has to detach the controller first, so in mid-game only try it again
-            # if the helper was installed or updated since it failed
-            if self._hide_error and not self._hiding and time.monotonic() >= self._next_helper_check:
-                self._next_helper_check = time.monotonic() + 2.0
-                helper = self._hider.installed_id()
-                if helper and helper != self._failed_helper:
-                    self._next_hide_try = 0.0
-                    self._hide_changed = True
+            self._retry_hiding()
             if not self.active_ctrl or self._hide_changed:
                 self._hide_changed = False
                 self._update_hiding()
-            if not self.active_ctrl:
-                candidates = discover_controllers()
-                if candidates:
-                    ctrl = candidates[0]
-                    try:
-                        fd = self._open_controller(ctrl)
-                        with self.lock:
-                            self.active_ctrl = ctrl
-                            self._phys_fd = fd
-                            if ctrl.model in gamepads.MODELS:
-                                self._pad = gamepads.Gamepad(fd, ctrl.model)
-                                self._last_state = self._pad.state
-                                self.live_input.update(self._last_state, ctrl.model.value)
-                            self._last_sysfs_poll = 0.0
-                            self.policy.on_attach()
-                            self.combos.reset()
-                            self._next_hide_check = time.monotonic() + 2.0
-                            # The kernel driver sets its own color while it starts up
-                            self._lightbar_resend = [time.monotonic() + s for s in (1.0, 3.0)]
-                            self._open_virtual_locked(ctrl)
-                            self.log("info", f"Attached {ctrl.name} ({ctrl.hidraw_path}, uniq={ctrl.uniq})")
-                    except OSError as exc:
-                        with self.lock:
-                            self.log("error", f"Failed to attach {ctrl.hidraw_path}: {exc}")
-                            self._teardown_hardware_locked()
-                        time.sleep(2.0)
-                        continue
-                else:
-                    time.sleep(1.5)
-                    continue
+            if not self.active_ctrl and not self._attach():
+                continue
 
-            fds = [self._phys_fd]
-            if self._uhid and self._uhid.fd >= 0:
-                fds.append(self._uhid.fd)
-            if self._xbox:
-                fds.append(self._xbox.fd)
-
-            try:
-                # Wake sooner while a throttled output report is waiting
-                if self.policy.has_pending_output():
-                    timeout = 0.01
-                elif self._pad or self._rumble_sent or self._flash or self.config.lightbar_effect != "none" or self.config.lightbar_source != "own":
-                    timeout = 0.03  # rumbles, flashes and effects have to start and end on time, and the controller may send nothing meanwhile
-                else:
-                    timeout = 0.25
-                readable, _, _ = select.select(fds, [], [], timeout)
-            except (OSError, ValueError):
-                with self.lock:
-                    self._teardown_hardware_locked()
+            readable = self._wait_for_input()
+            if readable is None:
                 continue
 
             should_disconnect_mac: str | None = None
@@ -894,17 +560,7 @@ class RelayDaemon:
                         if state is not None:
                             self.live_input.update(state, self.active_ctrl.model.value)
                         if state is not None and state.battery_pct is not None:
-                            self.battery.record(
-                                mac=self.active_ctrl.uniq,
-                                model=self.active_ctrl.model.value,
-                                battery_pct=state.battery_pct,
-                                charging=state.charging,
-                                output_mode=self._mode_locked(),
-                                lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
-                                input_hz=self.policy.stats.input_hz,
-                                output_hz=self.policy.stats.output_hz,
-                                voltage_mv=self._voltage_mv,
-                            )
+                            self._record_battery_locked(self.active_ctrl, state.battery_pct, state.charging, self._voltage_mv)
 
                         if self._xbox and state is not None:
                             self._xbox.send_state(self._for_game(state))
@@ -919,42 +575,7 @@ class RelayDaemon:
                     self._xbox.read_rumble()
 
                 if self._uhid and self._uhid.fd in readable and self.active_ctrl:
-                    for ev_kind, payload in self._uhid.read_events():
-                        if ev_kind == "output":
-                            game_color = output_report_color(self.active_ctrl.model, payload)
-                            flash = self._flash_color_locked()
-                            transformed = transform_output_report(
-                                self.active_ctrl.model,
-                                payload,
-                                lightbar_scale=1.0 if flash else self.policy.effective_lightbar_scale(),
-                                lightbar_color=flash or self._effect_color_locked() or parse_color(self.config.lightbar_color),
-                                suppress_rumble=self.config.suppress_rumble,
-                                release_adaptive_triggers=self.config.release_adaptive_triggers,
-                                rumble=self._rumble[0] if self._rumble else 0,
-                            )
-                            if game_color is not None:
-                                self._game_color = game_color
-                                self._lightbar_sent = output_report_color(self.active_ctrl.model, transformed)
-                            if self.policy.should_send_output(transformed):
-                                try:
-                                    os.write(self._phys_fd, transformed)
-                                except OSError:
-                                    pass
-                        elif ev_kind == "get_report":
-                            req_id, rnum = struct.unpack_from("<IB", payload, 0)
-                            try:
-                                report = rewrite_mac_report(self.active_ctrl.model, _get_feature(self._phys_fd, rnum), self._random_mac)
-                                self._uhid.reply_get_report(req_id, 0, report)
-                            except OSError as exc:
-                                self._uhid.reply_get_report(req_id, exc.errno or 5, b"")
-                        elif ev_kind == "set_report":
-                            req_id, _rnum, _rtype, rsize = struct.unpack_from("<IBBH", payload, 0)
-                            rbytes = payload[8 : 8 + min(rsize, 4096)]
-                            try:
-                                _set_feature(self._phys_fd, rbytes)
-                                self._uhid.reply_set_report(req_id, 0)
-                            except OSError as exc:
-                                self._uhid.reply_set_report(req_id, exc.errno or 5)
+                    self._answer_game_locked()
 
                 self._maybe_poll_voltage_locked()
                 pending = self.policy.take_pending_output() if self._phys_fd >= 0 else None
@@ -970,27 +591,7 @@ class RelayDaemon:
             if now_mono >= self._next_hide_check:
                 self._next_hide_check = now_mono + 30.0
                 self._start_hide_check()
-            # Only fall back to sysfs when input reports carry no battery level: the
-            # two sources round differently and would alternate in the history.
-            ctrl = self.active_ctrl
-            state = self._last_state
-            if ctrl and (state is None or state.battery_pct is None) and (now_mono - self._last_sysfs_poll) >= 10.0:
-                self._last_sysfs_poll = now_mono
-                sys_pct, sys_chg = gamepads.read_battery(ctrl.hidraw_path) if self._pad else read_sysfs_battery(ctrl.uniq)
-                if sys_pct is not None:
-                    with self.lock:
-                        self.policy.stats.battery_pct = sys_pct
-                        self.policy.stats.charging = sys_chg
-                        self.battery.record(
-                            mac=ctrl.uniq,
-                            model=ctrl.model.value,
-                            battery_pct=sys_pct,
-                            charging=sys_chg,
-                            output_mode=self._mode_locked(),
-                            lightbar_pct=round(self.policy.effective_lightbar_scale() * 100),
-                            input_hz=self.policy.stats.input_hz,
-                            output_hz=self.policy.stats.output_hz,
-                        )
+            self._maybe_poll_sysfs(now_mono)
 
             if should_disconnect_mac:
                 ok, msg = disconnect_bluetooth_device(should_disconnect_mac)
@@ -1001,133 +602,6 @@ class RelayDaemon:
                         self._teardown_hardware_locked()
                     else:
                         next_disconnect_try = time.monotonic() + 30.0
-
-
-def is_address(host: str) -> bool:
-    """Whether a Host header is this PC or a bare address, not the name of some website."""
-    name = host if host.endswith("]") else host.rsplit(":", 1)[0]
-    if name == "localhost":
-        return True
-    try:
-        ipaddress.ip_address(name.strip("[]"))
-        return True
-    except ValueError:
-        return False
-
-
-def make_http_handler(daemon: RelayDaemon):
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
-            return
-
-        def _send_json(self, status: int, data: dict) -> None:
-            raw = json.dumps(data).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def do_GET(self) -> None:  # noqa: N802
-            if self.path == "/" or self.path.startswith("/index.html"):
-                html = WEB_INDEX_PATH.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(html)))
-                self.end_headers()
-                self.wfile.write(html)
-                return
-            if self.path in PICTURE_PATHS:
-                picture = WEB_INDEX_PATH.with_name(self.path[1:]).read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(picture)))
-                self.end_headers()
-                self.wfile.write(picture)
-                return
-            if self.path == "/api/menu":
-                self._send_json(200, {"sections": settings_menu.as_json(), "quick": settings_menu.QUICK})
-                return
-            if self.path == "/api/status":
-                self._send_json(200, daemon.get_status())
-                return
-            if self.path == "/api/events":
-                self._stream(daemon.events)
-                return
-            if self.path == "/api/input":
-                self._stream(daemon.live_input.changes)
-                return
-            if self.path.startswith("/api/battery"):
-                limit = 120
-                if "limit=" in self.path:
-                    try:
-                        limit = int(self.path.split("limit=", 1)[1].split("&", 1)[0])
-                    except ValueError:
-                        pass
-                self._send_json(200, daemon.get_battery(limit=limit))
-                return
-            self._send_json(404, {"error": "Not found"})
-
-        def _stream(self, source) -> None:
-            """Every change from source, as server-sent events, until the listener leaves."""
-            # A website could point its own name at this PC; it must not get to read what you press. Addresses are fine
-            if not is_address(self.headers.get("Host", "")):
-                self._send_json(403, {"error": "Refused"})
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            changes = source()
-            try:
-                for change in changes:
-                    self.wfile.write(b": \n\n" if change is None else b"data: " + json.dumps(change).encode() + b"\n\n")
-            except OSError:
-                pass
-            finally:
-                changes.close()
-
-        def do_POST(self) -> None:  # noqa: N802
-            # Browsers send Origin on cross-site POSTs; don't let other sites drive the API
-            origin = self.headers.get("Origin")
-            if origin and origin.split("://", 1)[-1] != self.headers.get("Host"):
-                self._send_json(403, {"error": "Cross-origin request refused"})
-                return
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            try:
-                body = json.loads(raw.decode("utf-8")) if raw else {}
-            except ValueError:
-                self._send_json(400, {"error": "Invalid JSON"})
-                return
-            if not isinstance(body, dict):
-                self._send_json(400, {"error": "Expected a JSON object"})
-                return
-
-            if self.path == "/api/config":
-                try:
-                    self._send_json(200, daemon.update_config(body))
-                except (TypeError, ValueError, OverflowError) as exc:
-                    self._send_json(400, {"error": str(exc)})
-                return
-            if self.path == "/api/effect":
-                try:
-                    self._send_json(200, daemon.play_effect(body))
-                except (TypeError, ValueError) as exc:
-                    self._send_json(400, {"error": str(exc)})
-                return
-            if self.path == "/api/disconnect":
-                self._send_json(200, daemon.manual_disconnect())
-                return
-            if self.path == "/api/reset-stats":
-                self._send_json(200, daemon.reset_stats())
-                return
-            if self.path == "/api/battery/clear":
-                self._send_json(200, daemon.clear_battery())
-                return
-            self._send_json(404, {"error": "Not found"})
-
-    return Handler
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -13,7 +13,7 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-from dummycontroller import daemon as d
+from dummycontroller import controllers, daemon as d, hide_watch
 from dummycontroller.combos import ComboWatcher
 from dummycontroller.power import PowerConfig
 from dummycontroller.protocol import ControllerModel, UnifiedState, output_report_color
@@ -42,7 +42,7 @@ class TestRelayLoop(unittest.TestCase):
         self.addCleanup(self.game.close)
         self.xbox.return_value = self._virtual_pad()
         for p in (
-            mock.patch.object(d, "discover_sony_controllers", return_value=[ctrl]),
+            mock.patch.object(controllers, "discover_sony_controllers", return_value=[ctrl]),
             mock.patch.object(d.os, "open", lambda path, *a: os.dup(self.dev.fileno()) if path == "/dev/fake" else real_open(path, *a)),
             mock.patch.object(d, "XboxUinputDevice", self.xbox),
             mock.patch.object(d, "read_sysfs_battery", return_value=(None, False)),
@@ -138,7 +138,7 @@ class TestRelayLoop(unittest.TestCase):
         ctrl = d.PhysicalController("/dev/fake", "Xbox", 0x045E, 0x0B12, ControllerModel.XBOX, "AA:BB", d.BUS_BLUETOOTH, b"")
         self.daemon.config.output_mode = self.daemon._active_mode = "sony"
         sent = self.xbox.return_value.send_state
-        with mock.patch.object(d, "discover_sony_controllers", return_value=[]), \
+        with mock.patch.object(controllers, "discover_sony_controllers", return_value=[]), \
                 mock.patch.object(d, "discover_controllers", return_value=[ctrl]), \
                 mock.patch.object(d.gamepads, "Gamepad") as taken, \
                 mock.patch.object(d, "disconnect_bluetooth_device", return_value=(True, "ok")) as disc:
@@ -302,7 +302,7 @@ class TestRelayLoop(unittest.TestCase):
                 self.daemon.play_effect(bad)
 
     def test_missing_hide_helper_does_not_interrupt_play(self):
-        with mock.patch.object(d, "HIDE_RETRY_SECONDS", 0.0):
+        with mock.patch.object(hide_watch, "HIDE_RETRY_SECONDS", 0.0):
             self.thread.start()
             self.assertTrue(_wait(lambda: self.daemon.active_ctrl))
             time.sleep(0.6)
@@ -340,7 +340,7 @@ class TestRelayLoop(unittest.TestCase):
             done.wait(10)
             return ["steam"]
 
-        with mock.patch.object(d, "other_holders", slow), mock.patch.object(d, "reachable_nodes", return_value=[]):
+        with mock.patch.object(hide_watch, "other_holders", slow), mock.patch.object(hide_watch, "reachable_nodes", return_value=[]):
             self.thread.start()
             self.assertTrue(looking.wait(10))
             before = self.daemon.policy.stats.input_packets
