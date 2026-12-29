@@ -193,12 +193,15 @@ To stop voltage requests: `dummycontroller set read_battery_voltage off`.
 ## Project Structure
 
 - `PKGBUILD` — Arch / CachyOS package build installing binaries, `udev` rules, and `.desktop` launcher.
-- `dummycontroller/gui.py` — Native PyQt6 desktop GUI (`dummycontroller-gui`) with an overview, a page per group of settings, battery tracking, and the event log.
+- `dummycontroller/gui.py` — Native PyQt6 desktop GUI (`dummycontroller-gui`) with an overview, a page per group of settings, battery tracking, and the event log. `widgets.py` has what its window is made of.
 - `dummycontroller/web/*.png` — The controllers' pictures in both, by the names in `settings_menu.PICTURES`; `controller.png` is for the rest. The ones that end in `_light` are the light in white, which gets the light bar's color. Same size, transparent background.
 - `dummycontroller/web/index.html` — Lightweight browser monitor served by `dummycontrollerd`.
 - `dummycontroller/combos.py` — Button combinations for other apps. `GET /api/events` reports them and every change of status or settings.
 - `dummycontroller/live_input.py` — Live sticks and buttons for DummyTuber's on-screen controller (`GET /api/input`).
-- `dummycontroller/daemon.py` — Relay loop, `hidraw` auto-discovery, simulation mode, and localhost REST API (`127.0.0.1:8741`).
+- `dummycontroller/daemon.py` — The relay between the real and the virtual controller. `effects.py` is its lightbar and rumble, `hide_watch.py` keeps the real controller hidden, `simulation.py` is the pretend controller.
+- `dummycontroller/controllers.py` — `hidraw` auto-discovery and direct questions to a controller.
+- `dummycontroller/web_api.py` — Web page and localhost REST API (`127.0.0.1:8741`).
+- `dummycontroller/config_file.py` — The TOML config, and the settings file from **Event Log > Settings**.
 - `dummycontroller/virtual_devices.py` — `/dev/uhid` (native Sony) and `/dev/uinput` (Xbox 360) kernel backends.
 - `dummycontroller/gamepads.py` — Xbox and Switch Pro controllers, through the kernel's input events.
 - `dummycontroller/lightbar.py` — The lightbar effects.
